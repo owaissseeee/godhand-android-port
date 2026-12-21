@@ -552,6 +552,95 @@ class SettingsDialog(
             buildTabContent()
         }
 
+        addSectionHeader("IMAGE QUALITY & FILTERS")
+
+        addSpinnerRow(
+            "AMD CAS Sharpening",
+            listOf(
+                "Off",
+                "Sharpen Only (Default - Crisp & Fast)",
+                "Upscale + Sharpen"
+            ),
+            settings.casModeIdx
+        ) { pos ->
+            settings.casModeIdx = pos
+            if (isMidGame) {
+                NativeBridge.setGraphicsOption("cas", pos.toString())
+            }
+        }
+
+        addSpinnerRow(
+            "CAS Sharpness",
+            listOf("20%", "40% (Default)", "60%", "80%", "100%"),
+            ((settings.casSharpness - 20) / 20).coerceIn(0, 4)
+        ) { pos ->
+            val pct = (pos + 1) * 20
+            settings.casSharpness = pct
+            if (isMidGame) {
+                NativeBridge.setGraphicsOption("cas_sharpness", pct.toString())
+            }
+        }
+
+        addSwitchRow(
+            "Anti-Aliasing (FXAA)",
+            "Softens jagged edges at low GPU cost. Off by default for maximum FPS.",
+            settings.fxaaEnabled
+        ) { enabled ->
+            settings.fxaaEnabled = enabled
+            if (isMidGame) {
+                NativeBridge.setGraphicsOption("fxaa", if (enabled) "1" else "0")
+            }
+        }
+
+        addSpinnerRow(
+            "Texture Filtering",
+            listOf("Nearest (Crisp / Fast)", "Bilinear (Forced Smooth)", "PS2 Default (Recommended)"),
+            settings.textureFilteringIdx
+        ) { pos ->
+            settings.textureFilteringIdx = pos
+            if (isMidGame) {
+                NativeBridge.setGraphicsOption("anisotropy", "0")
+                NativeBridge.setGraphicsOption("texture_filtering", pos.toString())
+            }
+        }
+
+        addSpinnerRow(
+            "Blending Accuracy",
+            listOf("Minimum (Fast Default)", "Basic (Better Bloom & Shadows)"),
+            settings.blendingIdx
+        ) { pos ->
+            settings.blendingIdx = pos
+            if (isMidGame) {
+                NativeBridge.setGraphicsOption("blending", pos.toString())
+            }
+        }
+
+        addSwitchRow(
+            "Character Detail (High-Poly LOD)",
+            "Prevents characters from dropping to low-poly LOD meshes at distance. Default ON for Mid-Range & High-End.",
+            settings.characterDetailEnabled
+        ) { enabled ->
+            settings.characterDetailEnabled = enabled
+            if (isMidGame) {
+                NativeBridge.setCharacterDetailEnabled(enabled)
+            }
+        }
+
+        addSpinnerRow(
+            "Smoke & Dust Filter",
+            listOf(
+                "Full (Default on Mid/High-End)",
+                "Reduced (50% Smoke & No Heat-Haze)",
+                "Off (Default on Potato - Max Combat FPS)"
+            ),
+            settings.smokeFilterIdx
+        ) { pos ->
+            settings.smokeFilterIdx = pos
+            if (isMidGame) {
+                NativeBridge.setSmokeFilterMode(pos)
+            }
+        }
+
         addSectionHeader("HD CUSTOM TEXTURE INJECTION")
 
         addSwitchRow(

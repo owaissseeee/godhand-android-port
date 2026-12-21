@@ -33,7 +33,8 @@ class SettingsRepository(context: Context) {
                k.endsWith("_mode") || k.endsWith("_slot") || k.endsWith("_multiplier") || k.endsWith("_lock") || k.endsWith("_costume") ||
                k == "cheat_speed_modifier" || k == "cheat_gene_costume" || k == "cheat_olivia_costume" ||
                k == "cheat_play_as_character" || k == "vibration_strength" ||
-               k == "dev_max_queued_jobs" || k == "dev_max_queued_gif_kb"
+               k == "dev_max_queued_jobs" || k == "dev_max_queued_gif_kb" ||
+               k == "cas_sharpness"
     }
 
     private fun getSafeFloat(key: String, def: Float): Float {
@@ -195,6 +196,71 @@ class SettingsRepository(context: Context) {
     var thermalAutoResolution: Boolean
         get() = prefs.getBoolean("thermal_auto_resolution", false) // Default OFF: only steps down internal resolution
         set(value) = putBoolean("thermal_auto_resolution", value)
+
+    // --- Image Quality & Filters ---
+    var casModeIdx: Int
+        get() {
+            if (!prefs.contains("cas_mode_idx")) {
+                val def = 1 // 1: Sharpen Only (Default ON)
+                putInt("cas_mode_idx", def)
+                return def
+            }
+            return getSafeInt("cas_mode_idx", 1).coerceIn(0, 2)
+        }
+        set(value) = putInt("cas_mode_idx", value.coerceIn(0, 2))
+
+    var casSharpness: Int
+        get() = getSafeInt("cas_sharpness", 40).coerceIn(0, 100)
+        set(value) = putInt("cas_sharpness", value.coerceIn(0, 100))
+
+    var fxaaEnabled: Boolean
+        get() = prefs.getBoolean("fxaa_enabled", false)
+        set(value) = putBoolean("fxaa_enabled", value)
+
+    var textureFilteringIdx: Int
+        get() = getSafeInt("texture_filtering_idx", 2).coerceIn(0, 2) // 0=Nearest, 1=Bilinear Forced, 2=PS2 Default
+        set(value) = putInt("texture_filtering_idx", value.coerceIn(0, 2))
+
+    var blendingIdx: Int
+        get() = getSafeInt("blending_idx", 0).coerceIn(0, 1) // 0=Minimum (Fast), 1=Basic (Better Bloom/Shadows)
+        set(value) = putInt("blending_idx", value.coerceIn(0, 1))
+
+    var characterDetailEnabled: Boolean
+        get() {
+            if (!prefs.contains("character_detail_enabled")) {
+                val tier = if (isCortexA53OrPotato) 1 else deviceTier
+                val def = tier >= 2
+                putBoolean("character_detail_enabled", def)
+                return def
+            }
+            return prefs.getBoolean("character_detail_enabled", true)
+        }
+        set(value) = putBoolean("character_detail_enabled", value)
+
+    var smokeFilterIdx: Int
+        get() {
+            if (!prefs.contains("smoke_filter_idx")) {
+                val tier = if (isCortexA53OrPotato) 1 else deviceTier
+                val def = if (tier <= 1) 2 else 0 // Potato: Off (2), Mid-Range & High-End: Full (0)
+                putInt("smoke_filter_idx", def)
+                return def
+            }
+            return getSafeInt("smoke_filter_idx", 0).coerceIn(0, 2)
+        }
+        set(value) = putInt("smoke_filter_idx", value.coerceIn(0, 2))
+
+    fun syncGraphicsOptionsToNative() {
+        try {
+            NativeBridge.setSmokeFilterMode(smokeFilterIdx)
+            NativeBridge.setCharacterDetailEnabled(characterDetailEnabled)
+            NativeBridge.setGraphicsOption("cas", casModeIdx.toString())
+            NativeBridge.setGraphicsOption("cas_sharpness", casSharpness.toString())
+            NativeBridge.setGraphicsOption("fxaa", if (fxaaEnabled) "1" else "0")
+            NativeBridge.setGraphicsOption("anisotropy", "0")
+            NativeBridge.setGraphicsOption("texture_filtering", textureFilteringIdx.toString())
+            NativeBridge.setGraphicsOption("blending", blendingIdx.toString())
+        } catch (_: Throwable) {}
+    }
 
     // --- Audio Settings ---
     var audioSchedulingIdx: Int

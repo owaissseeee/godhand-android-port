@@ -90,5 +90,13 @@ namespace godhand
     // Opt-in Ultra Potato Mode (default OFF): skips shadows, reverb, and forces lowest GPU cost
     void setUltraPotatoMode(bool enabled);
     bool isUltraPotatoMode();
+
+    // Smoke & Dust particle filter: 0 = Full, 1 = Reduced, 2 = Off
+    void setSmokeFilterMode(int mode);
+    int getSmokeFilterMode();
+
+    // High-poly Character Detail (No-LOD) toggle
+    void setCharacterDetailEnabled(bool enabled);
+    bool isCharacterDetailEnabled();
 }
 

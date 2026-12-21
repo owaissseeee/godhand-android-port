@@ -113,8 +113,12 @@ namespace kamite::native
     inline void store(void *p, Vec4 a) { vst1q_f32(static_cast<float *>(p), a.v); }
     inline Vec4 bitsOf(uint32_t x, uint32_t y, uint32_t z, uint32_t w)
     {
+#if defined(__clang__)
+        return {vreinterpretq_f32_u32(uint32x4_t{x, y, z, w})};
+#else
         const uint32_t b[4] = {x, y, z, w};
         return {vreinterpretq_f32_u32(vld1q_u32(b))};
+#endif
     }
     inline Vec4 splat(float f) { return {vdupq_n_f32(f)}; }
     template <int L>
@@ -137,17 +141,29 @@ namespace kamite::native
     template <int Mask>
     inline Vec4 blend(Vec4 a, Vec4 b)
     {
+#if defined(__clang__)
+        return {__builtin_shufflevector(a.v, b.v,
+                                        (Mask & 1) ? 4 : 0,
+                                        (Mask & 2) ? 5 : 1,
+                                        (Mask & 4) ? 6 : 2,
+                                        (Mask & 8) ? 7 : 3)};
+#else
         const uint32_t m[4] = {(Mask & 1) ? ~0u : 0u, (Mask & 2) ? ~0u : 0u, (Mask & 4) ? ~0u : 0u, (Mask & 8) ? ~0u : 0u};
         return {vbslq_f32(vld1q_u32(m), b.v, a.v)};
+#endif
     }
     inline Vec4 rotateLanes(Vec4 a) { return {vextq_f32(a.v, a.v, 1)}; }
     template <int X, int Y, int Z, int W>
     inline Vec4 shuffle(Vec4 a)
     {
+#if defined(__clang__)
+        return {__builtin_shufflevector(a.v, a.v, X, Y, Z, W)};
+#else
         float in[4], out[4];
         vst1q_f32(in, a.v);
         out[0] = in[X], out[1] = in[Y], out[2] = in[Z], out[3] = in[W];
         return {vld1q_f32(out)};
+#endif
     }
     inline Vec4 norm(Vec4 a)
     {
@@ -371,6 +387,21 @@ namespace kamite::native
     }
     inline Vec4 vuMax(Vec4 a, Vec4 b)
     {
+#if defined(KAMITE_VU_NEON)
+        const uint32x4_t ab = vreinterpretq_u32_f32(a.v);
+        const uint32x4_t bb = vreinterpretq_u32_f32(b.v);
+        const uint32x4_t zero = vdupq_n_u32(0u);
+        const uint32x4_t expMask = vdupq_n_u32(0x7F800000u);
+        const uint32x4_t magMask = vdupq_n_u32(0x7FFFFFFFu);
+        const uint32x4_t signMask = vdupq_n_u32(0x80000000u);
+        const int32x4_t aMag = vreinterpretq_s32_u32(vandq_u32(ab, magMask));
+        const int32x4_t bMag = vreinterpretq_s32_u32(vandq_u32(bb, magMask));
+        const uint32x4_t aKey = vbicq_u32(vreinterpretq_u32_s32(vbslq_s32(vtstq_u32(ab, signMask), vnegq_s32(aMag), aMag)),
+                                          vceqq_u32(vandq_u32(ab, expMask), zero));
+        const uint32x4_t bKey = vbicq_u32(vreinterpretq_u32_s32(vbslq_s32(vtstq_u32(bb, signMask), vnegq_s32(bMag), bMag)),
+                                          vceqq_u32(vandq_u32(bb, expMask), zero));
+        return {vbslq_f32(vcgtq_s32(vreinterpretq_s32_u32(bKey), vreinterpretq_s32_u32(aKey)), b.v, a.v)};
+#else
         alignas(16) uint32_t x[4], y[4];
         store(x, a);
         store(y, b);
@@ -378,9 +409,25 @@ namespace kamite::native
             if (vuKey(y[i]) > vuKey(x[i]))
                 x[i] = y[i];
         return load(x);
+#endif
     }
     inline Vec4 vuMin(Vec4 a, Vec4 b)
     {
+#if defined(KAMITE_VU_NEON)
+        const uint32x4_t ab = vreinterpretq_u32_f32(a.v);
+        const uint32x4_t bb = vreinterpretq_u32_f32(b.v);
+        const uint32x4_t zero = vdupq_n_u32(0u);
+        const uint32x4_t expMask = vdupq_n_u32(0x7F800000u);
+        const uint32x4_t magMask = vdupq_n_u32(0x7FFFFFFFu);
+        const uint32x4_t signMask = vdupq_n_u32(0x80000000u);
+        const int32x4_t aMag = vreinterpretq_s32_u32(vandq_u32(ab, magMask));
+        const int32x4_t bMag = vreinterpretq_s32_u32(vandq_u32(bb, magMask));
+        const uint32x4_t aKey = vbicq_u32(vreinterpretq_u32_s32(vbslq_s32(vtstq_u32(ab, signMask), vnegq_s32(aMag), aMag)),
+                                          vceqq_u32(vandq_u32(ab, expMask), zero));
+        const uint32x4_t bKey = vbicq_u32(vreinterpretq_u32_s32(vbslq_s32(vtstq_u32(bb, signMask), vnegq_s32(bMag), bMag)),
+                                          vceqq_u32(vandq_u32(bb, expMask), zero));
+        return {vbslq_f32(vcgtq_s32(vreinterpretq_s32_u32(aKey), vreinterpretq_s32_u32(bKey)), b.v, a.v)};
+#else
         alignas(16) uint32_t x[4], y[4];
         store(x, a);
         store(y, b);
@@ -388,6 +435,7 @@ namespace kamite::native
             if (vuKey(x[i]) > vuKey(y[i]))
                 x[i] = y[i];
         return load(x);
+#endif
     }
 
     // The VU's float environment for the duration of a native program: round toward zero, denormals flushed (inputs

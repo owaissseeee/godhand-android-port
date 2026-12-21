@@ -609,6 +609,7 @@ Java_com_owaissseeee_godhand_NativeBridge_getPerformanceStats(
 extern "C" {
 void godhand_set_resolution_scale(float scale);
 void godhand_set_aspect_ratio(int aspectIdx);
+void godhand_set_graphics_option(const char* key, const char* value);
 int godhand_get_device_tier();
 }
 
@@ -822,6 +823,34 @@ Java_com_owaissseeee_godhand_NativeBridge_setFpsMode(
 {
     godhand::mobile::setFpsMode(fpsIdx);
     LOGI("NativeBridge: Target FPS mode set to %d (%s)", fpsIdx, (fpsIdx == 1) ? "60 FPS" : "30 FPS");
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setGraphicsOption(
+    JNIEnv* env, jobject /*thiz*/, jstring key, jstring value)
+{
+    if (!env || !key || !value) return;
+    const char* k = env->GetStringUTFChars(key, nullptr);
+    const char* v = env->GetStringUTFChars(value, nullptr);
+    if (k && v) {
+        godhand_set_graphics_option(k, v);
+    }
+    if (k) env->ReleaseStringUTFChars(key, k);
+    if (v) env->ReleaseStringUTFChars(value, v);
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setSmokeFilterMode(
+    JNIEnv* /*env*/, jobject /*thiz*/, jint mode)
+{
+    godhand::setSmokeFilterMode(static_cast<int>(mode));
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setCharacterDetailEnabled(
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean enabled)
+{
+    godhand::setCharacterDetailEnabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

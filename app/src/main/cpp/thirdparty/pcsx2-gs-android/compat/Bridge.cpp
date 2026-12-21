@@ -72,7 +72,42 @@ namespace
         options.Dithering = 0;
         options.MaxAnisotropy = 0;
         options.TriFilter = TriFiltering::Off;
+        options.CASMode = GSCASMode::Disabled;
+        options.FXAA = false;
         options.TexturePreloading = TexturePreloadingLevel::Partial;
+    }
+
+    std::atomic<int32_t> g_pendingGraphicsUpdate{0};
+    std::mutex g_pendingGraphicsMutex;
+    std::vector<std::pair<std::string, std::string>> g_pendingGraphicsOptions;
+
+    void ApplyQualityOption(Pcsx2Config::GSOptions &options, const std::string_view key, const std::string_view val)
+    {
+        const int value = std::atoi(std::string(val).c_str());
+        if (key == "cas")
+            options.CASMode = static_cast<GSCASMode>(std::clamp(value, 0, 2));
+        else if (key == "cas_sharpness")
+            options.CAS_Sharpness = static_cast<u8>(std::clamp(value, 0, 100));
+        else if (key == "fxaa")
+            options.FXAA = (value != 0);
+        else if (key == "texture_filtering")
+            options.TextureFiltering = static_cast<BiFiltering>(std::clamp(value, 0, 3));
+        else if (key == "anisotropy")
+        {
+#if defined(__ANDROID__)
+            (void)value;
+            options.MaxAnisotropy = 0; // Software multi-tap aniso breaks UVs without mipmaps on mobile
+#else
+            options.MaxAnisotropy = static_cast<u8>(std::clamp(value, 0, 16));
+#endif
+        }
+        else if (key == "blending")
+            options.AccurateBlendingUnit = static_cast<AccBlendLevel>(std::clamp(value, 0, 5));
+        else if (key == "skipdraw")
+        {
+            options.SkipDrawStart = value > 0 ? 1 : 0;
+            options.SkipDrawEnd = std::max(0, value);
+        }
     }
 
     // God Hand (SLUS-21503) official PCSX2 GameIndex.yaml configuration:
@@ -113,13 +148,13 @@ namespace
 #else
         options.TexturePreloading = TexturePreloadingLevel::Full;
 #endif
-        // SkipDraw: Cleanly strips the depth-of-field blur quad without corrupting framebuffers
+        // Default AMD CAS Sharpen Only (40%) on Android for noticeably crisper textures at near-zero GPU cost.
+        options.CASMode = GSCASMode::SharpenOnly;
+        options.CAS_Sharpness = 40;
+        // SkipDraw: kClassCFilterMain (0x002A0940) is already bypassed cleanly in function_hooks.cpp,
+        // so default SkipDraw=0 keeps valid effects intact and stops NativeRender from bailing out.
         const char *skipDrawEnv = std::getenv("PS2X_SKIPDRAW");
-#if defined(__ANDROID__)
-        const int skipDrawVal = skipDrawEnv ? std::atoi(skipDrawEnv) : 1;
-#else
         const int skipDrawVal = skipDrawEnv ? std::atoi(skipDrawEnv) : 0;
-#endif
         options.SkipDrawStart = skipDrawVal > 0 ? 1 : 0;
         options.SkipDrawEnd = skipDrawVal;
         options.VsyncQueueSize = 2;
@@ -170,7 +205,14 @@ namespace
             else if (key == "trilinear")
                 options.TriFilter = static_cast<TriFiltering>(std::clamp(value, -1, 2));
             else if (key == "anisotropy")
+            {
+#if defined(__ANDROID__)
+                (void)value;
+                options.MaxAnisotropy = 0;
+#else
                 options.MaxAnisotropy = clampU8(value, 0, 16);
+#endif
+            }
             else if (key == "cas")
                 options.CASMode = static_cast<GSCASMode>(std::clamp(value, 0, 2));
             else if (key == "cas_sharpness")
@@ -399,15 +441,27 @@ gs_open_success:
         if (!g_open || !regs)
             return;
         const int32_t pendingUp = g_pendingUltraPotato.exchange(-1, std::memory_order_acq_rel);
-        if (pendingUp >= 0)
+        const bool hasPendingGfx = (g_pendingGraphicsUpdate.exchange(0, std::memory_order_acq_rel) != 0);
+        if (pendingUp >= 0 || hasPendingGfx)
         {
-            g_ultraPotatoEnabled.store(pendingUp, std::memory_order_release);
+            if (hasPendingGfx)
+            {
+                std::vector<std::pair<std::string, std::string>> batch;
+                {
+                    std::lock_guard<std::mutex> lock(g_pendingGraphicsMutex);
+                    batch.swap(g_pendingGraphicsOptions);
+                }
+                for (const auto &[k, v] : batch)
+                    ApplyQualityOption(g_baselineOptions, k, v);
+            }
+            if (pendingUp >= 0)
+                g_ultraPotatoEnabled.store(pendingUp, std::memory_order_release);
             Pcsx2Config::GSOptions next = g_baselineOptions;
             next.LoadTextureReplacements = GSConfig.LoadTextureReplacements;
             next.LoadTextureReplacementsAsync = GSConfig.LoadTextureReplacementsAsync;
             next.PrecacheTextureReplacements = GSConfig.PrecacheTextureReplacements;
             next.UpscaleMultiplier = g_userScale;
-            if (pendingUp != 0)
+            if (g_ultraPotatoEnabled.load(std::memory_order_acquire) != 0)
             {
                 ApplyUltraPotatoOverrides(next);
             }
@@ -778,6 +832,15 @@ extern "C" PCSX2GS_EXPORT void pcsx2gs_set_option(const char *key, const char *v
         pcsx2gs::g_preciseDepth.store(*value != '0', std::memory_order_relaxed);
     else if (std::strcmp(key, "perspective_shading") == 0)
         pcsx2gs::g_perspectiveShading.store(*value != '0', std::memory_order_relaxed);
+    else if (std::strcmp(key, "cas") == 0 || std::strcmp(key, "cas_sharpness") == 0 ||
+             std::strcmp(key, "fxaa") == 0 || std::strcmp(key, "texture_filtering") == 0 ||
+             std::strcmp(key, "anisotropy") == 0 || std::strcmp(key, "blending") == 0 ||
+             std::strcmp(key, "skipdraw") == 0)
+    {
+        std::lock_guard<std::mutex> lock(g_pendingGraphicsMutex);
+        g_pendingGraphicsOptions.emplace_back(key, value);
+        g_pendingGraphicsUpdate.store(1, std::memory_order_release);
+    }
 }
 
 // ---- Native draw batching & packet takeover inside pcsx2gs ----

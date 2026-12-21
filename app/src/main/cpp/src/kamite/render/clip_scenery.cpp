@@ -1,4 +1,4 @@
-﻿// Native VU1 program: the clip scenery program (spec: claude/native-vu1.md "Clip scenery"). The game's microprogram at
+// Native VU1 program: the clip scenery program (spec: claude/native-vu1.md "Clip scenery"). The game's microprogram at
 // 0x00C8 of the scenery image (b847; uploaded with its init program at 0x0000) draws one batch of a static mesh as a
 // triangle strip, like the scenery strip (scenery_strip.cpp), and cuts the triangles that cross the clip volume with
 // a polygon clipper of its own (0x0448: Sutherland-Hodgman against the six planes, then the piece as a fan in a packet
@@ -205,9 +205,9 @@ namespace kamite::render
         // OPMULA acc, a, b: (a.y b.z, a.z b.x, a.x b.y).
         inline Vec4 crossProducts(Vec4 a, Vec4 b)
         {
-            const Vec4 l = bitsOf(laneBits<1>(a), laneBits<2>(a), laneBits<0>(a), 0u);
-            const Vec4 r = bitsOf(laneBits<2>(b), laneBits<0>(b), laneBits<1>(b), 0u);
-            return mul(l, r);
+            const Vec4 l = shuffle<1, 2, 0, 3>(a);
+            const Vec4 r = shuffle<2, 0, 1, 3>(b);
+            return blend<0x8>(mul(l, r), bitsOf(0u, 0u, 0u, 0u));
         }
         // The sign flag of OPMSUB's z lane after OPMULA acc, a, b: acc.z - b.x a.y, exactly.
         inline bool crossNegative(float accZ, Vec4 a, Vec4 b)

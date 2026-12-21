@@ -1125,6 +1125,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val hudLayoutIdx = intent.getIntExtra("hudLayoutIdx", settings.hudLayoutIdx)
         NativeBridge.setHudLayout(hudLayoutIdx)
         NativeBridge.setUltraPotatoMode(ultraPotatoMode)
+        settings.syncGraphicsOptionsToNative()
 
         val cachePath = java.io.File(filesDir, "godhand_cache").absolutePath
         NativeBridge.setGameCacheDirectory(cachePath)

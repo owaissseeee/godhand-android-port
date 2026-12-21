@@ -112,11 +112,9 @@ namespace kamite::render
         // OPMULA acc, a, b: (a.y b.z, a.z b.x, a.x b.y).
         inline Vec4 crossProducts(Vec4 a, Vec4 b)
         {
-            const float ax = lane<0>(a), ay = lane<1>(a), az = lane<2>(a);
-            const float bx = lane<0>(b), by = lane<1>(b), bz = lane<2>(b);
-            const Vec4 l = bitsOf(floatBits(ay), floatBits(az), floatBits(ax), 0u);
-            const Vec4 r = bitsOf(floatBits(bz), floatBits(bx), floatBits(by), 0u);
-            return mul(l, r);
+            const Vec4 l = shuffle<1, 2, 0, 3>(a);
+            const Vec4 r = shuffle<2, 0, 1, 3>(b);
+            return blend<0x8>(mul(l, r), bitsOf(0u, 0u, 0u, 0u));
         }
 
         // The sign flag of OPMSUB's z lane after OPMULA acc, a, b: acc.z - b.x a.y, taken exactly (the runtime's VU

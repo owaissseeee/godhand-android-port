@@ -1367,6 +1367,16 @@ extern "C" void godhand_set_ultra_potato_mode(bool enabled) {
     }
 }
 
+extern "C" void godhand_set_graphics_option(const char *key, const char *value) {
+    if (!key || !value)
+        return;
+    if (g_setOption) {
+        g_setOption(key, value);
+    } else {
+        pcsx2gs_set_option(key, value);
+    }
+}
+
 extern "C" void godhand_flush_shader_cache(bool syncWait) {
     if (!g_flushShaderCache) {
         return;
