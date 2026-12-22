@@ -6,6 +6,7 @@
 // SNR2 DLL load logger.
 
 #include "runtime/ee_scheduler.h"
+#include "runtime/deep_profiler.h"
 #include "runtime/ps2_async_vif.h"
 #include "runtime/ps2_display_options.h"
 #include "runtime/ps2_input_options.h"
@@ -757,6 +758,7 @@ int main(int argc, char *argv[])
         godhand::hangdump::setRuntime(&runtime);
         godhand::startFreezeAndPerfWatchdog(&runtime);
         kamite::native::installFromEnvironment(runtime);
+    godhand_deep_prof_register_table();
         godhand::calltrace::installFromEnvironment(runtime);
         godhand::FunctionHooks::instance().logBindings();
         godhand::callprofile::installFromEnvironment(runtime); // last: wraps whatever the slots hold now
@@ -1023,6 +1025,7 @@ void bootAndroidRuntime(ANativeWindow* win, int width, int height, int rendererI
 
     godhand::mobile::applyPatches(runtime.memory().getRDRAM(), fpsIdx, aspectIdx, static_cast<float>(scale));
     kamite::native::installFromEnvironment(runtime);
+    godhand_deep_prof_register_table();
 
     godhand_set_thread_affinity_and_priority("HostPump", 0, 1, 0);
     godhand::startFreezeAndPerfWatchdog(&runtime);

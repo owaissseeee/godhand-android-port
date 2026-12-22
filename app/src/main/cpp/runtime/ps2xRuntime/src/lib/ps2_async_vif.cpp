@@ -1,4 +1,5 @@
 #include "runtime/ps2_async_vif.h"
+#include "runtime/deep_profiler.h"
 #include "runtime/performance_profiler.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ps2_memory.h"
@@ -20,6 +21,8 @@
 
 void ps2xGsReleaseStall();
 bool ps2xGsStallNeedsRelease();
+bool ps2xGsStallActiveFast() noexcept;
+bool ps2xGsStallTimedOut() noexcept;
 extern thread_local int g_gsTracePath; // gs_frontend.cpp
 extern "C" void godhand_set_thread_affinity_and_priority(const char* name, int primaryCore, int fallbackCore, int niceVal);
 
@@ -69,7 +72,16 @@ namespace ps2x::asyncvif
             s_oldestLiveListedFrame.store(oldest, std::memory_order_release);
         }
 
+        void detachLiveListedJob(Job &j);
         void detachLiveListedJobLocked(Job &j);
+
+        std::atomic<uint64_t> s_profVifExecNs{0u};
+        std::atomic<uint64_t> s_profGifDrainNs{0u};
+        std::atomic<uint64_t> s_profGifPublishNs{0u};
+        std::atomic<uint64_t> s_profDetachCopyNs{0u};
+        std::atomic<uint64_t> s_profDetachPoolHits{0u};
+        std::atomic<uint64_t> s_profDetachPoolMisses{0u};
+        std::atomic<uint64_t> s_profQueuedGifBytes{0u};
 
         struct GifPacketRef
         {
@@ -111,6 +123,62 @@ namespace ps2x::asyncvif
             SpinLockGuard(const SpinLockGuard &) = delete;
             SpinLockGuard &operator=(const SpinLockGuard &) = delete;
         };
+
+        // Reusable buffer pool for detached zero-copy listed packets (eliminates per-frame Bionic mmap/munmap storms).
+        SpinLock s_ownedPoolLock;
+        std::vector<std::vector<uint8_t>> s_ownedPool;
+        size_t s_ownedPoolBytes = 0u;
+        constexpr size_t kMaxOwnedPoolBuffers = 6u;
+        constexpr size_t kMaxOwnedPoolBytes = 32u * 1024u * 1024u;
+        constexpr size_t kMaxRetainedOwnedBuf = 8u * 1024u * 1024u;
+
+        std::vector<uint8_t> takeOwnedBuffer(size_t neededBytes)
+        {
+            SpinLockGuard g(s_ownedPoolLock);
+            size_t bestIdx = s_ownedPool.size();
+            size_t bestCap = SIZE_MAX;
+            for (size_t i = 0; i < s_ownedPool.size(); ++i)
+            {
+                const size_t cap = s_ownedPool[i].capacity();
+                if (cap >= neededBytes && cap < bestCap)
+                {
+                    bestCap = cap;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx == s_ownedPool.size() && !s_ownedPool.empty())
+                bestIdx = s_ownedPool.size() - 1u;
+            if (bestIdx < s_ownedPool.size())
+            {
+                std::vector<uint8_t> buf = std::move(s_ownedPool[bestIdx]);
+                s_ownedPool[bestIdx] = std::move(s_ownedPool.back());
+                s_ownedPool.pop_back();
+                const size_t cap = buf.capacity();
+                s_ownedPoolBytes = (s_ownedPoolBytes >= cap) ? (s_ownedPoolBytes - cap) : 0u;
+                buf.resize(neededBytes);
+                s_profDetachPoolHits.fetch_add(1u, std::memory_order_relaxed);
+                return buf;
+            }
+            s_profDetachPoolMisses.fetch_add(1u, std::memory_order_relaxed);
+            std::vector<uint8_t> fresh;
+            fresh.reserve(std::max<size_t>(neededBytes, 1024u * 1024u));
+            fresh.resize(neededBytes);
+            return fresh;
+        }
+
+        void recycleOwnedBuffer(std::vector<uint8_t> &&buf)
+        {
+            const size_t cap = buf.capacity();
+            if (cap == 0u || cap > kMaxRetainedOwnedBuf)
+                return;
+            buf.clear();
+            SpinLockGuard g(s_ownedPoolLock);
+            if (s_ownedPool.size() < kMaxOwnedPoolBuffers && s_ownedPoolBytes + cap <= kMaxOwnedPoolBytes)
+            {
+                s_ownedPoolBytes += cap;
+                s_ownedPool.push_back(std::move(buf));
+            }
+        }
 
         struct WaiterCountGuard
         {
@@ -168,6 +236,7 @@ namespace ps2x::asyncvif
                     s_vuLiveStage.store("busy", std::memory_order_relaxed);
                 }
                 stage.queuedBytes += stage.current.data.size();
+                s_profQueuedGifBytes.store(stage.queuedBytes, std::memory_order_relaxed);
                 stage.chunks.push_back(std::move(stage.current));
                 wakeWorker = stage.workWaiters > 0u;
                 if (!stage.spare.empty())
@@ -261,7 +330,7 @@ namespace ps2x::asyncvif
                     if (!woke)
                     {
                         lock.unlock();
-                        const bool lost = ps2xGsStallNeedsRelease();
+                        const bool lost = ps2xGsStallNeedsRelease() || ps2xGsStallTimedOut();
                         lock.lock();
                         if (lost)
                         {
@@ -299,11 +368,19 @@ namespace ps2x::asyncvif
                     chunk = std::move(stage.chunks.front());
                     stage.chunks.pop_front();
                     stage.queuedBytes -= chunk.data.size();
+                    s_profQueuedGifBytes.store(stage.queuedBytes, std::memory_order_relaxed);
                     stage.busy = true;
                     wakeIdleAfterPop = stage.idleWaiters > 0u;
                 }
                 if (wakeIdleAfterPop)
                     stage.idleCv.notify_all();
+                // Always check for a lost GS SIGNAL stall release on every loop iteration so sustained Q12
+                // streams can never starve recovery behind the 2 ms idle timeout.
+                if (__builtin_expect(ps2xGsStallActiveFast(), 0) &&
+                    (ps2xGsStallNeedsRelease() || ps2xGsStallTimedOut()))
+                {
+                    ps2xGsReleaseStall();
+                }
                 traceEvent('g', static_cast<uint32_t>(chunk.packets.size()));
                 for (const GifPacketRef &packet : chunk.packets)
                 {
@@ -383,6 +460,8 @@ namespace ps2x::asyncvif
                     for (const Item &item : job.items)
                         if (item.kind == ItemKind::Vif1 && (!item.listed.empty() || !item.data.empty()))
                             listedObserver(item.listed, item.data.data(), item.data.size(), 0);
+                const bool dpVu = godhand::deepprof::active();
+                const Clock::time_point vifStart = dpVu ? Clock::now() : Clock::time_point{};
                 for (Item &item : job.items)
                 {
                     if (item.data.empty() && !item.listed.live)
@@ -394,8 +473,13 @@ namespace ps2x::asyncvif
                     else
                         memory.processVIF1Data(item.data.data(), static_cast<uint32_t>(item.data.size()));
                 }
+                const Clock::time_point drainStart = dpVu ? Clock::now() : Clock::time_point{};
+                if (dpVu)
+                    s_profVifExecNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(drainStart - vifStart).count()), std::memory_order_relaxed);
                 if (memory.m_gifArbiter)
                     memory.m_gifArbiter->drain();
+                if (dpVu)
+                    s_profGifDrainNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - drainStart).count()), std::memory_order_relaxed);
                 if (s_vu1ReaderReady.load(std::memory_order_acquire))
                     s_vu1Completed.store(s_vu1CycleReader(), std::memory_order_release);
                 if (job.hasLiveListed)
@@ -410,7 +494,10 @@ namespace ps2x::asyncvif
                     if (wakeBeforePublish)
                         worker.idleCv.notify_all();
                 }
+                const Clock::time_point pubStart = dpVu ? Clock::now() : Clock::time_point{};
                 publishGif(worker.gif);
+                if (dpVu)
+                    s_profGifPublishNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - pubStart).count()), std::memory_order_relaxed);
                 traceEvent('E');
                 if (stats)
                 {
@@ -439,6 +526,8 @@ namespace ps2x::asyncvif
                     SpinLockGuard poolGuard(worker.poolLock);
                     for (Item &item : job.items)
                     {
+                        if (!item.listed.ownedBytes.empty())
+                            recycleOwnedBuffer(std::move(item.listed.ownedBytes));
                         item.listed.clear();
                         const size_t cap = item.data.capacity();
                         if (cap != 0u && worker.spareBuffers.size() < kMaxSpareBuffers &&
@@ -691,6 +780,10 @@ namespace ps2x::asyncvif
             }
         }
         job.enqueueFrameSeq = s_currentGameFrame.load(std::memory_order_acquire);
+        // Under queue backpressure (2+ jobs already waiting), snapshot zero-copy listed pieces into a pooled
+        // ownedBytes buffer *outside* worker->mutex so VUThread is never blocked behind a multi-MB memcpy/mmap.
+        if (job.hasLiveListed && s_queueDepth.load(std::memory_order_relaxed) >= 2u)
+            detachLiveListedJob(job);
         bool wakeWorker = false;
         {
             std::unique_lock<std::mutex> lock(worker->mutex);
@@ -717,14 +810,21 @@ namespace ps2x::asyncvif
                 const auto waitedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                           std::chrono::steady_clock::now() - waitStart).count();
                 if (waitedNs > 0)
+                {
                     g_perfHostWaitNs.fetch_add(static_cast<uint64_t>(waitedNs), std::memory_order_relaxed);
+                    if (godhand::deepprof::active())
+                        godhand::deepprof::recordHostWait(godhand::deepprof::kHostWaitVu1QueueFull, static_cast<uint64_t>(waitedNs));
+                }
             }
             // Under queue backpressure (2+ jobs already waiting), snapshot zero-copy listed pieces into
             // ownedBytes immediately so EE frame flips never stall on or race with queued guest RDRAM pointers.
             if (job.hasLiveListed && worker->jobs.size() >= 2u)
                 detachLiveListedJobLocked(job);
             worker->jobs.push_back(std::move(job));
-            s_queueDepth.store(static_cast<uint32_t>(worker->jobs.size()), std::memory_order_release);
+            const uint32_t newDepth = static_cast<uint32_t>(worker->jobs.size());
+            s_queueDepth.store(newDepth, std::memory_order_release);
+            if (godhand::deepprof::active())
+                godhand::deepprof::recordAsyncVifQueue(newDepth, 0u);
             recomputeOldestLiveFrameLocked(worker->jobs);
             wakeWorker = worker->workWaiters > 0u;
         }
@@ -755,10 +855,12 @@ namespace ps2x::asyncvif
 
     namespace
     {
-        void detachLiveListedJobLocked(Job &j)
+        void detachLiveListedJob(Job &j)
         {
             if (!j.hasLiveListed)
                 return;
+            const bool dp = godhand::deepprof::active();
+            const auto t0 = dp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             for (Item &item : j.items)
             {
                 if (!item.listed.live)
@@ -766,7 +868,9 @@ namespace ps2x::asyncvif
                 size_t totalBytes = 0u;
                 for (const ps2x::listed::Piece &p : item.listed.pieces)
                     totalBytes += p.len;
-                item.listed.ownedBytes.resize(totalBytes);
+                item.listed.ownedBytes = takeOwnedBuffer(totalBytes);
+                if (dp && totalBytes > 0u)
+                    godhand::deepprof::recordAsyncVifQueue(s_queueDepth.load(std::memory_order_relaxed), static_cast<uint32_t>(totalBytes));
                 size_t off = 0u;
                 for (ps2x::listed::Piece &p : item.listed.pieces)
                 {
@@ -777,6 +881,13 @@ namespace ps2x::asyncvif
                 }
             }
             j.hasLiveListed = false;
+            if (dp)
+                s_profDetachCopyNs.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+        }
+
+        void detachLiveListedJobLocked(Job &j)
+        {
+            detachLiveListedJob(j);
         }
     }
 
@@ -821,7 +932,11 @@ namespace ps2x::asyncvif
             const auto waitedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                       std::chrono::steady_clock::now() - waitStart).count();
             if (waitedNs > 0)
+            {
                 g_perfHostWaitNs.fetch_add(static_cast<uint64_t>(waitedNs), std::memory_order_relaxed);
+                if (godhand::deepprof::active())
+                    godhand::deepprof::recordHostWait(godhand::deepprof::kHostWaitZeroCopyLiveFrame, static_cast<uint64_t>(waitedNs));
+            }
         }
     }
 
@@ -855,6 +970,25 @@ namespace ps2x::asyncvif
             *outMaxQueuedJobs = g_maxQueuedJobs.load(std::memory_order_acquire);
         if (outMaxQueuedGifBytes)
             *outMaxQueuedGifBytes = g_maxQueuedGifBytes.load(std::memory_order_acquire);
+    }
+
+    extern "C" void godhand_async_vif_get_prof_stats(
+        uint64_t *vifExecNs, uint64_t *gifDrainNs, uint64_t *gifPublishNs,
+        uint64_t *detachCopyNs, uint64_t *poolHits, uint64_t *poolMisses,
+        uint64_t *queuedGifBytes, uint64_t *ownedPoolBytes)
+    {
+        if (vifExecNs) *vifExecNs = s_profVifExecNs.load(std::memory_order_relaxed);
+        if (gifDrainNs) *gifDrainNs = s_profGifDrainNs.load(std::memory_order_relaxed);
+        if (gifPublishNs) *gifPublishNs = s_profGifPublishNs.load(std::memory_order_relaxed);
+        if (detachCopyNs) *detachCopyNs = s_profDetachCopyNs.load(std::memory_order_relaxed);
+        if (poolHits) *poolHits = s_profDetachPoolHits.load(std::memory_order_relaxed);
+        if (poolMisses) *poolMisses = s_profDetachPoolMisses.load(std::memory_order_relaxed);
+        if (queuedGifBytes) *queuedGifBytes = s_profQueuedGifBytes.load(std::memory_order_relaxed);
+        if (ownedPoolBytes)
+        {
+            SpinLockGuard g(s_ownedPoolLock);
+            *ownedPoolBytes = s_ownedPoolBytes;
+        }
     }
 
     namespace

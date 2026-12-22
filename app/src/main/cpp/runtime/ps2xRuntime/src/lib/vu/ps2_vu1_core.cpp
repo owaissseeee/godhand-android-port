@@ -6,6 +6,7 @@
 #include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
 #include "runtime/performance_profiler.h"
+#include "runtime/deep_profiler.h"
 #if defined(__GNUC__) || defined(__clang__)
 #define VU1_FORCE_INLINE __attribute__((always_inline)) inline
 #else
@@ -185,13 +186,19 @@ namespace
         const PS2Memory *memory = nullptr;
         const uint8_t *code = nullptr;
         uint64_t generation = ~0ull;
+        uint64_t currentHash = 0ull;
         VU1InterpreterAccess::CompiledProgram current = nullptr;
         const std::vector<Vu1NativeSlot> *currentNatives = nullptr;
         bool enabled = true;
     };
 
+    thread_local uint64_t t_currentVu1Hash = 0ull;
+    thread_local uint64_t t_currentVu0Hash = 0ull;
+
     void reportUncompiledVu1Image(uint64_t hash, const uint8_t *vuCode, uint32_t codeSize)
     {
+        if (godhand::deepprof::active())
+            godhand::deepprof::recordUncompiledVuImage(true, hash, vuCode, codeSize, 0u);
 #if defined(__ANDROID__)
         static std::unordered_map<uint64_t, bool> s_loggedMissing;
         if (s_loggedMissing.size() < 64u && s_loggedMissing.emplace(hash, true).second)
@@ -234,6 +241,7 @@ namespace
     VU1InterpreterAccess::CompiledProgram findCompiledVu1Image(Vu1CompiledRegistry &registry, const uint8_t *vuCode, uint32_t codeSize)
     {
         const uint64_t hash = fnv1a64(vuCode, codeSize);
+        registry.currentHash = hash;
         for (size_t index = 0; index < registry.recent.size(); ++index)
         {
             Vu1ImageCacheEntry &entry = registry.recent[index];
@@ -242,9 +250,13 @@ namespace
                 if (index != 0u)
                     std::swap(registry.recent[index], registry.recent[0]);
                 registry.currentNatives = registry.recent[0].natives;
+                if (godhand::deepprof::active())
+                    godhand::deepprof::recordVuCacheLookup(true, true);
                 return registry.recent[0].program;
             }
         }
+        if (godhand::deepprof::active())
+            godhand::deepprof::recordVuCacheLookup(true, false);
         const auto it = registry.programs.find(hash);
         Vu1ImageCacheEntry entry;
         entry.hash = hash;
@@ -642,6 +654,7 @@ namespace
             registry.generation = generation;
             registry.current = findCompiledVu1Image(registry, vuCode, codeSize);
         }
+        t_currentVu1Hash = registry.currentHash;
         t_vu1Natives = registry.currentNatives;
         return registry.current;
     }
@@ -673,6 +686,7 @@ namespace
             const PS2Memory *memory = nullptr;
             const uint8_t *code = nullptr;
             uint64_t generation = ~0ull;
+            uint64_t hash = 0ull;
             VU1InterpreterAccess::CompiledProgram program = nullptr;
         };
         static thread_local Cache cache;
@@ -694,11 +708,13 @@ namespace
             }();
             constexpr uint64_t kVu0ExactTag = 0x5655304558414354ull; // same constant in ps2xTest/tools/vu1_recomp.cpp
             const uint64_t hash = fnv1a64(vuCode, codeSize);
+            cache.hash = hash;
             auto it = exact ? programs.find(hash ^ kVu0ExactTag) : programs.end();
             if (it == programs.end())
                 it = programs.find(hash);
             cache.program = it == programs.end() ? nullptr : it->second;
         }
+        t_currentVu0Hash = cache.hash;
         return cache.program;
     }
 
@@ -1482,13 +1498,36 @@ const VU1Interpreter::DecodedInstructionPair &VU1Interpreter::getDecodedInstruct
 
 void VU1Interpreter::reportReservedInstruction(bool upper, uint32_t instruction)
 {
-    RUNTIME_ERROR(
-        "[VU" << (m_unit == Unit::VU1 ? "1" : "0")
-              << " reserved " << (upper ? "upper" : "lower")
-              << "] cycle=" << m_cycle
-              << " pc=0x" << std::hex << m_state.pc
-              << " instruction=0x" << instruction
-              << std::dec << '\n');
+    static std::atomic<uint32_t> s_reservedCount{0u};
+    const uint32_t n = s_reservedCount.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (n <= 16u || (n & 1023u) == 0u)
+    {
+        uint32_t w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+        const uint32_t top = m_state.top & 0x3FFu;
+        if (m_activeVuData && m_activeVuDataSize >= 16u)
+        {
+            const uint32_t off = (top * 16u) % m_activeVuDataSize;
+            if (off + 16u <= m_activeVuDataSize)
+            {
+                std::memcpy(&w0, m_activeVuData + off, 4u);
+                std::memcpy(&w1, m_activeVuData + off + 4u, 4u);
+                std::memcpy(&w2, m_activeVuData + off + 8u, 4u);
+                std::memcpy(&w3, m_activeVuData + off + 12u, 4u);
+            }
+        }
+        RUNTIME_ERROR(
+            "[VU" << (m_unit == Unit::VU1 ? "1" : "0")
+                  << " reserved " << (upper ? "upper" : "lower")
+                  << "] n=" << n
+                  << " cycle=" << m_cycle
+                  << " pc=0x" << std::hex << m_state.pc
+                  << " instruction=0x" << instruction
+                  << " top=" << std::dec << top
+                  << " itop=" << m_state.itop
+                  << " vi8=0x" << std::hex << static_cast<uint16_t>(m_state.vi[8])
+                  << " mem[top]=" << w0 << "," << w1 << "," << w2 << "," << w3
+                  << std::dec << '\n');
+    }
     m_stopRequested = true;
 }
 
@@ -1527,6 +1566,7 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
         if (m_unit == Unit::VU1)
             t_vu1SchedulerClean = true;
         m_cycle = 0;
+        m_state.cycles = 0;
     }
     m_state.pc = startPC & microAddressMask();
     m_state.ebit = false;
@@ -1692,6 +1732,18 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
         run.draw = ps2x::vu1hooks::g_nativeDrawSink.load(std::memory_order_acquire);
         run.drawUser = ps2x::vu1hooks::g_nativeDrawUser.load(std::memory_order_relaxed);
     }
+    const uint32_t entryPcDiag = vu.m_state.pc;
+    const bool dpActive = godhand::deepprof::active();
+    if (dpActive)
+    {
+        t_profVuXgkicks = 0u;
+        t_profVuXgkickBytes = 0u;
+    }
+    const uint64_t dpStartNs = dpActive
+                                   ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                               std::chrono::steady_clock::now().time_since_epoch())
+                                                               .count())
+                                   : 0u;
 #if defined(GODHAND_PGO_GEN)
     const int64_t diagStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                     std::chrono::steady_clock::now().time_since_epoch())
@@ -1700,7 +1752,26 @@ bool VU1InterpreterAccess::runNative(VU1Interpreter &vu, Vu1NativeProgram progra
     if (!program(run))
     {
         t_vu1LastDecline = run.decline;
+        if (dpActive)
+        {
+            const uint64_t dpEndNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                               std::chrono::steady_clock::now().time_since_epoch())
+                                                               .count());
+            godhand::deepprof::recordVuRun(true, t_currentVu1Hash, entryPcDiag, godhand::deepprof::kVuModeNative,
+                                           static_cast<uint8_t>(run.decline),
+                                           dpEndNs > dpStartNs ? (dpEndNs - dpStartNs) : 0u,
+                                           t_profVuXgkicks, t_profVuXgkickBytes);
+        }
         return false;
+    }
+    if (dpActive)
+    {
+        const uint64_t dpEndNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                           std::chrono::steady_clock::now().time_since_epoch())
+                                                           .count());
+        godhand::deepprof::recordVuRun(true, t_currentVu1Hash, entryPcDiag, godhand::deepprof::kVuModeNative, 0u,
+                                       dpEndNs > dpStartNs ? (dpEndNs - dpStartNs) : 0u,
+                                       t_profVuXgkicks, t_profVuXgkickBytes);
     }
 #if defined(GODHAND_PGO_GEN)
     g_vu1AotCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -1784,6 +1855,19 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
         }
     }
 
+    const bool dpLoopActive = godhand::deepprof::active();
+    if (dpLoopActive)
+    {
+        t_profVuXgkicks = 0u;
+        t_profVuXgkickBytes = 0u;
+    }
+    const uint32_t dpLoopEntryPc = dpLoopActive ? vu.m_state.pc : 0u;
+    bool dpHadFallback = false;
+    const uint64_t dpLoopStartNs = dpLoopActive
+                                       ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                                   std::chrono::steady_clock::now().time_since_epoch())
+                                                                   .count())
+                                       : 0u;
 #if defined(GODHAND_PGO_GEN)
     const bool diagVu1 = (vu.m_unit == VU1Interpreter::Unit::VU1);
     int64_t diagVu1StartNs = 0;
@@ -1811,6 +1895,8 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
                 programEnded = true;
                 break;
             }
+            if (dpLoopActive)
+                dpHadFallback = true;
 #if defined(GODHAND_PGO_GEN)
             if (diagVu1)
                 g_vu1FallbackSteps.fetch_add(1u, std::memory_order_relaxed);
@@ -1866,6 +1952,22 @@ bool VU1InterpreterAccess::runLoopWith(VU1Interpreter &vu, uint8_t *vuCode, uint
         }
     }
 
+    if (dpLoopActive)
+    {
+        const uint64_t dpLoopEndNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                               std::chrono::steady_clock::now().time_since_epoch())
+                                                               .count());
+        const uint64_t dpNs = (dpLoopEndNs > dpLoopStartNs) ? (dpLoopEndNs - dpLoopStartNs) : 0u;
+        const bool isVu1 = (vu.m_unit == VU1Interpreter::Unit::VU1);
+        const uint8_t mode = dpHadFallback ? godhand::deepprof::kVuModeAotFallback
+                             : compiled    ? godhand::deepprof::kVuModeAot
+                                           : godhand::deepprof::kVuModeInterp;
+        const uint64_t imgHash = isVu1 ? t_currentVu1Hash : t_currentVu0Hash;
+        godhand::deepprof::recordVuRun(isVu1, imgHash, dpLoopEntryPc, mode, 0u, dpNs,
+                                       t_profVuXgkicks, t_profVuXgkickBytes);
+        if (!compiled)
+            godhand::deepprof::recordUncompiledVuImage(isVu1, imgHash, vuCode, codeSize, dpNs);
+    }
 #if defined(GODHAND_PGO_GEN)
     if (diagVu1)
     {

@@ -9,6 +9,7 @@
 #include "NativeRender.h"
 #include "NativeScreen.h"
 #include "NativeTextures.h"
+#include "GSDeepProfiler.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
@@ -1286,6 +1287,8 @@ VkDescriptorSet GSDeviceVK::AllocateDescriptorSetFromFramePool(VkDescriptorSetLa
 	// so flushing here would leave them writing to a submitted command buffer with no
 	// active render pass. Signal exhaustion with a null set and let the caller flush,
 	// restart, and re-enter (mirroring the uniform-buffer overflow paths).
+	if (pcsx2gs::prof::active())
+		pcsx2gs::prof::recordDescPoolExhaust();
 	return VK_NULL_HANDLE;
 }
 
@@ -1434,7 +1437,10 @@ void GSDeviceVK::ReadGPUTiming(u32 index)
 			{
 				const double ns_diff =
 					(timestamps[1] - timestamps[0]) * static_cast<double>(m_device_properties.limits.timestampPeriod);
-				m_accumulated_gpu_time += ns_diff / 1000000.0;
+				const double ms_diff = ns_diff / 1000000.0;
+				m_accumulated_gpu_time += ms_diff;
+				if (pcsx2gs::prof::active())
+					pcsx2gs::prof::recordGpuFrameMs(ms_diff);
 			}
 			if (resources.spin_id >= 0)
 			{
@@ -1620,7 +1626,12 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 		submit_info.pSignalSemaphores = &m_spin_resources[m_current_frame].semaphore;
 	}
 
+	const bool dpActiveSubmit = pcsx2gs::prof::active();
+	const auto dpSubmitT0 = dpActiveSubmit ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	res = vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence);
+	if (dpActiveSubmit)
+		pcsx2gs::prof::recordPhaseNs(pcsx2gs::prof::kPhaseQueueSubmit,
+			static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpSubmitT0).count()));
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkQueueSubmit failed: ");
@@ -1640,16 +1651,22 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 		present_swap_chain->ResetImageAcquireResult();
 
 		const bool stats = VKSwapChain::IsPresentStatsEnabled();
-		const Common::Timer::Value t_present_start = stats ? Common::Timer::GetCurrentValue() : 0;
+		const Common::Timer::Value t_present_start = (stats || dpActiveSubmit) ? Common::Timer::GetCurrentValue() : 0;
 		res = vkQueuePresentKHR(m_present_queue, &present_info);
-		if (stats)
+		if (stats || dpActiveSubmit)
 		{
 			const double present_elapsed_ms =
 				Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t_present_start);
-			VKSwapChain::NotePresent(present_elapsed_ms, res);
+			if (stats)
+				VKSwapChain::NotePresent(present_elapsed_ms, res);
+			if (dpActiveSubmit)
+				pcsx2gs::prof::recordPhaseNs(pcsx2gs::prof::kPhasePresent,
+					static_cast<uint64_t>(present_elapsed_ms * 1000000.0));
 		}
 		if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
 		{
+			if (dpActiveSubmit)
+				pcsx2gs::prof::recordSwapchainIssue("vkQueuePresentKHR", static_cast<int32_t>(res));
 			// VK_ERROR_OUT_OF_DATE_KHR is not fatal, just means we need to recreate our swap chain.
 			if (res == VK_ERROR_OUT_OF_DATE_KHR)
 				// Defer until next frame, otherwise resizing would invalidate swapchain before next present.
@@ -1658,6 +1675,10 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 				LOG_VULKAN_ERROR(res, "vkQueuePresentKHR failed: ");
 
 			return;
+		}
+		else if (dpActiveSubmit && res == VK_SUBOPTIMAL_KHR)
+		{
+			pcsx2gs::prof::recordSwapchainIssue("SUBOPTIMAL", static_cast<int32_t>(res));
 		}
 
 #if !defined(__ANDROID__)
@@ -2528,6 +2549,17 @@ bool GSDeviceVK::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 		return false;
 
 	InitializeState();
+	pcsx2gs::prof::setRendererInfo(
+		"Vulkan",
+		m_device_properties.deviceName,
+		"",
+		m_device_properties.vendorID,
+		m_device_properties.deviceID,
+		m_features.framebuffer_fetch,
+		m_gpu_timing_supported,
+		m_pipeline_statistics_query_pool != VK_NULL_HANDLE,
+		false,
+		true);
 	pcsx2gs::screen::Prepare(this);
 	pcsx2gs::native::Prepare(this);
 
@@ -5733,10 +5765,24 @@ VkPipeline GSDeviceVK::GetTFXPipeline(const PipelineSelector& p)
 		std::lock_guard<std::mutex> lock(m_tfx_mutex);
 		const auto it = m_tfx_pipelines.find(p);
 		if (it != m_tfx_pipelines.end())
+		{
+			if (pcsx2gs::prof::active())
+				pcsx2gs::prof::recordVkPipeline(p.vs.key, p.ps.key_hi, p.ps.key_lo,
+					p.IsRTFeedbackLoop(), p.dss.date != 0, true, 0u, false);
 			return it->second;
+		}
 	}
 
+	const bool dpPipe = pcsx2gs::prof::active();
+	const auto dpPipeT0 = dpPipe ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	VkPipeline pipeline = CreateTFXPipeline(p);
+	if (dpPipe)
+	{
+		const uint64_t ns = static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpPipeT0).count());
+		pcsx2gs::prof::recordVkPipeline(p.vs.key, p.ps.key_hi, p.ps.key_lo,
+			p.IsRTFeedbackLoop(), p.dss.date != 0, false, ns, pipeline == VK_NULL_HANDLE);
+	}
 	bool inserted = false;
 	VkPipeline result = VK_NULL_HANDLE;
 	{
@@ -6393,6 +6439,8 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 		nullptr};
 
 	m_command_buffer_render_passes++;
+	if (pcsx2gs::prof::active())
+		pcsx2gs::prof::recordRenderPass(pcsx2gs::prof::kRpTfx, 0u, 0u);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -6408,6 +6456,8 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 		m_current_framebuffer, {{rect.x, rect.y}, {static_cast<u32>(rect.width()), static_cast<u32>(rect.height())}},
 		cv_count, cv};
 
+	if (pcsx2gs::prof::active())
+		pcsx2gs::prof::recordRenderPass(pcsx2gs::prof::kRpStretchRect, 1u, 0u);
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 }
 

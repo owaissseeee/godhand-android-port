@@ -611,6 +611,16 @@ void godhand_set_resolution_scale(float scale);
 void godhand_set_aspect_ratio(int aspectIdx);
 void godhand_set_graphics_option(const char* key, const char* value);
 int godhand_get_device_tier();
+void godhand_deep_prof_set_enabled(bool enabled, uint32_t flags);
+bool godhand_deep_prof_is_enabled();
+void godhand_deep_prof_reset();
+bool godhand_deep_prof_get_summary(char* outBuf, size_t outSize);
+bool godhand_deep_prof_export(const char* stagingDir,
+                              const char* deviceInfoJson,
+                              const char* symbolsCsvPath,
+                              const char* logcatPath,
+                              const char* spikeLogPath,
+                              const char* crashLogPath);
 }
 
 JNIEXPORT jint JNICALL
@@ -851,6 +861,79 @@ Java_com_owaissseeee_godhand_NativeBridge_setCharacterDetailEnabled(
     JNIEnv* /*env*/, jobject /*thiz*/, jboolean enabled)
 {
     godhand::setCharacterDetailEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setDeepProfilerEnabled(
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean enabled, jint flags)
+{
+    godhand_deep_prof_set_enabled(enabled == JNI_TRUE, static_cast<uint32_t>(flags));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_isDeepProfilerEnabled(
+    JNIEnv* /*env*/, jobject /*thiz*/)
+{
+    return godhand_deep_prof_is_enabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_resetDeepProfiler(
+    JNIEnv* /*env*/, jobject /*thiz*/)
+{
+    godhand_deep_prof_reset();
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setDeepProfilerMissingVuDir(
+    JNIEnv* env, jobject /*thiz*/, jstring dirStr)
+{
+    if (!env || !dirStr) return;
+    const char* dir = env->GetStringUTFChars(dirStr, nullptr);
+    if (dir) {
+        extern void godhand_deep_prof_set_vu_dir(const char* dir);
+        godhand_deep_prof_set_vu_dir(dir);
+        env->ReleaseStringUTFChars(dirStr, dir);
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_getDeepProfilerSummary(
+    JNIEnv* env, jobject /*thiz*/)
+{
+    if (!env) return nullptr;
+    char buf[512]{};
+    if (!godhand_deep_prof_get_summary(buf, sizeof(buf))) return nullptr;
+    return env->NewStringUTF(buf);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_exportDeepProfile(
+    JNIEnv* env, jobject /*thiz*/,
+    jstring stagingDir, jstring deviceJson, jstring symbolsCsv,
+    jstring logcatPath, jstring spikeLogPath, jstring crashLogPath)
+{
+    if (!env || !stagingDir) return JNI_FALSE;
+    auto getStr = [&](jstring js) -> const char* {
+        return js ? env->GetStringUTFChars(js, nullptr) : nullptr;
+    };
+    auto relStr = [&](jstring js, const char* cs) {
+        if (js && cs) env->ReleaseStringUTFChars(js, cs);
+    };
+    const char* sDir = getStr(stagingDir);
+    const char* sDev = getStr(deviceJson);
+    const char* sSym = getStr(symbolsCsv);
+    const char* sLog = getStr(logcatPath);
+    const char* sSpk = getStr(spikeLogPath);
+    const char* sCrs = getStr(crashLogPath);
+    const bool ok = godhand_deep_prof_export(sDir, sDev, sSym, sLog, sSpk, sCrs);
+    relStr(stagingDir, sDir);
+    relStr(deviceJson, sDev);
+    relStr(symbolsCsv, sSym);
+    relStr(logcatPath, sLog);
+    relStr(spikeLogPath, sSpk);
+    relStr(crashLogPath, sCrs);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

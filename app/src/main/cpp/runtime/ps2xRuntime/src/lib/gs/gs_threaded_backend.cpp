@@ -93,6 +93,8 @@ namespace
     std::atomic<bool> s_enabledByDefault{false};
     std::atomic<bool> s_gpuByDefault{false};
     std::atomic<uint32_t> g_gsPendingVSyncs{0u};
+    std::atomic<uint32_t> g_gsPendingChunks{0u};
+    std::atomic<uint64_t> g_gsPendingBytes{0u};
     std::atomic<const char *> g_gsLiveStage{"idle"};
     std::mutex g_gsVsyncWaitMutex;
     std::condition_variable g_gsVsyncWaitCv;
@@ -301,7 +303,10 @@ void GSThreadedBackend::PublishLocked()
         }
         m_doneCv.wait(lock, [&]
                       { return m_stop || m_pending.size() < m_queueChunkLimit; });
+        const size_t pushedBytes = m_open.size();
         m_pending.push_back(std::move(m_open));
+        g_gsPendingChunks.fetch_add(1u, std::memory_order_relaxed);
+        g_gsPendingBytes.fetch_add(pushedBytes, std::memory_order_relaxed);
         ++m_published;
         if (!m_spare.empty())
         {
@@ -364,6 +369,11 @@ void GSThreadedBackend::WorkerLoop()
             }
             chunk = std::move(m_pending.front());
             m_pending.pop_front();
+            const size_t poppedBytes = chunk.size();
+            uint32_t c = g_gsPendingChunks.load(std::memory_order_relaxed);
+            while (c > 0u && !g_gsPendingChunks.compare_exchange_weak(c, c - 1u, std::memory_order_relaxed)) {}
+            uint64_t b = g_gsPendingBytes.load(std::memory_order_relaxed);
+            while (b >= poppedBytes && !g_gsPendingBytes.compare_exchange_weak(b, b - poppedBytes, std::memory_order_relaxed)) {}
         }
         {
             std::lock_guard<std::mutex> exec(m_execMutex);
@@ -373,7 +383,9 @@ void GSThreadedBackend::WorkerLoop()
         {
             std::lock_guard<std::mutex> lock(m_queueMutex);
             ++m_completed;
-            if (m_spare.size() < 64u)
+            const size_t cap = chunk.capacity();
+            constexpr size_t kMaxSpareChunkBytes = 1u * 1024u * 1024u;
+            if (m_spare.size() < 64u && cap <= kMaxSpareChunkBytes)
                 m_spare.push_back(std::move(chunk));
         }
         m_doneCv.notify_all();
@@ -660,6 +672,12 @@ extern "C" const char *godhand_gs_live_stage()
     return g_gsLiveStage.load(std::memory_order_relaxed);
 }
 
+extern "C" void godhand_gs_get_queue_stats(uint32_t *outChunks, uint64_t *outBytes)
+{
+    if (outChunks) *outChunks = g_gsPendingChunks.load(std::memory_order_relaxed);
+    if (outBytes) *outBytes = g_gsPendingBytes.load(std::memory_order_relaxed);
+}
+
 void GSThreadedBackend::WaitPendingVSyncBelow(uint32_t maxPending, std::chrono::microseconds timeout) noexcept
 {
     if (g_gsPendingVSyncs.load(std::memory_order_acquire) < maxPending)
@@ -676,6 +694,8 @@ void GSThreadedBackend::GsReset()
 
 void GSThreadedBackend::NativeDrawBegin(const NativeDraw &draw)
 {
+    if (!gsPcsx2NativeOn() && !draw.packetOmitted)
+        return;
     thread_local std::vector<uint8_t> packet;
     packet.clear();
     appendNativeDrawPacket(packet, draw);
@@ -684,12 +704,15 @@ void GSThreadedBackend::NativeDrawBegin(const NativeDraw &draw)
 
 void GSThreadedBackend::NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
 {
-    (void)draw;
+    if (!gsPcsx2NativeOn() && !draw.packetOmitted)
+        return;
     Enqueue(Op::NativeDrawBegin, side, bytes);
 }
 
 void GSThreadedBackend::NativeDrawEnd()
 {
+    if (!gsPcsx2NativeOn())
+        return;
     Enqueue(Op::NativeDrawEnd, nullptr, 0u);
 }
 

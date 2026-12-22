@@ -1146,6 +1146,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         )
         NativeBridge.setAudioConfig(settings.audioSchedulingIdx, settings.audioBufferSizeIdx)
         NativeBridge.setSpikeLoggingEnabled(settings.perfSpikeLoggingEnabled)
+        try {
+            NativeBridge.setDeepProfilerMissingVuDir(DeepProfilerExporter.getMissingVuDumpDir(this).absolutePath)
+            NativeBridge.setDeepProfilerEnabled(settings.deepProfilerEnabled, settings.deepProfilerFlags())
+        } catch (_: Throwable) {}
         NativeBridge.setRouletteTimerDouble(settings.rouletteTimerDouble)
         NativeBridge.setAsyncVifQueueLimits(settings.devMaxQueuedJobs, settings.devMaxQueuedGifKb * 1024)
         if (settings.customTexturesEnabled && settings.customTexturePath.isNotBlank()) {

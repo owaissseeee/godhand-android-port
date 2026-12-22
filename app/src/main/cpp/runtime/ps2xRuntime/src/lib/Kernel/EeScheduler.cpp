@@ -1,5 +1,6 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/performance_profiler.h"
+#include "runtime/deep_profiler.h"
 
 // Global lock-free telemetry primitives for the spike detector
 std::atomic<uint32_t> g_perfLastActiveGuestPc{0u};
@@ -1146,6 +1147,8 @@ uint64_t EeScheduler::skipIdleCycles() noexcept
     if (skipped > 0u)
     {
         g_perfAccumEeIdleCycles.fetch_add(skipped, std::memory_order_relaxed);
+        if (godhand::deepprof::active())
+            godhand::deepprof::recordEeIdleSkip(skipped);
     }
     return skipped;
 }
@@ -2864,7 +2867,16 @@ void EeScheduler::processDueDeadlines()
                 }
                 const auto waitedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - waitStart).count();
                 if (waitedNs > 0)
+                {
                     g_perfHostWaitNs.fetch_add(static_cast<uint64_t>(waitedNs), std::memory_order_relaxed);
+                    if (godhand::deepprof::active())
+                    {
+                        const uint8_t reason = strictVblankWait ? godhand::deepprof::kHostWaitVSyncBackpressure
+                                               : (ps2_async_vif_get_queue_depth() >= 20u) ? godhand::deepprof::kHostWaitVu1QueueFull
+                                                                                          : godhand::deepprof::kHostWaitVSyncBackpressure;
+                        godhand::deepprof::recordHostWait(reason, static_cast<uint64_t>(waitedNs));
+                    }
+                }
                 lock.lock();
                 if (deferred)
                 {

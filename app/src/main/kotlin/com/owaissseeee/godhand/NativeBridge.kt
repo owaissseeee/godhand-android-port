@@ -61,6 +61,21 @@ object NativeBridge {
     external fun clearCrashLog()
     external fun recordCrashLog(text: String)
 
+    // Deep Profiler (default OFF, zero overhead when disabled)
+    external fun setDeepProfilerEnabled(enabled: Boolean, flags: Int)
+    external fun isDeepProfilerEnabled(): Boolean
+    external fun resetDeepProfiler()
+    external fun setDeepProfilerMissingVuDir(dir: String)
+    external fun getDeepProfilerSummary(): String?
+    external fun exportDeepProfile(
+        stagingDir: String,
+        deviceJson: String,
+        symbolsCsvPath: String,
+        logcatPath: String,
+        spikeLogPath: String,
+        crashLogPath: String
+    ): Boolean
+
     // Features: Audio, Roulette, HD Textures & Save States
     external fun setAudioChannelVolumes(master: Float, bgm: Float, sfx: Float, voice: Float)
     external fun cycleRouletteTarget(direction: Int)

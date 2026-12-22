@@ -5,6 +5,57 @@
 #include "emulator/iop_emulator.h"
 #include "module_factories.h"
 #include "ps2x/iop/ps2_path.h"
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    std::atomic<void (*)(const char *, bool)> g_iopProfModule{nullptr};
+    std::atomic<void (*)(const char *, uint32_t)> g_iopProfMissingImport{nullptr};
+    std::atomic<void (*)(uint64_t, uint64_t)> g_iopProfSteps{nullptr};
+    std::mutex g_iopProfEarlyMutex;
+    std::vector<std::pair<std::string, bool>> g_iopProfEarlyModules;
+}
+
+extern "C" void ps2x_iop_set_profiler_hooks(
+    void (*onModule)(const char *name, bool hle),
+    void (*onMissingImport)(const char *modName, uint32_t nid),
+    void (*onSteps)(uint64_t steps, uint64_t ns))
+{
+    g_iopProfModule.store(onModule, std::memory_order_release);
+    g_iopProfMissingImport.store(onMissingImport, std::memory_order_release);
+    g_iopProfSteps.store(onSteps, std::memory_order_release);
+    if (onModule)
+    {
+        std::vector<std::pair<std::string, bool>> replay;
+        {
+            std::lock_guard<std::mutex> lk(g_iopProfEarlyMutex);
+            replay = g_iopProfEarlyModules;
+        }
+        for (const auto &[m, hle] : replay)
+            onModule(m.c_str(), hle);
+    }
+}
+
+bool ps2x_iop_profiler_steps_active() noexcept
+{
+    return g_iopProfSteps.load(std::memory_order_relaxed) != nullptr;
+}
+
+void ps2x_iop_notify_missing_import(const char *modName, uint32_t nid)
+{
+    if (auto fn = g_iopProfMissingImport.load(std::memory_order_acquire))
+        fn(modName, nid);
+}
+
+void ps2x_iop_notify_steps(uint64_t steps, uint64_t ns)
+{
+    if (auto fn = g_iopProfSteps.load(std::memory_order_acquire))
+        fn(steps, ns);
+}
 
 #include <atomic>
 #include <chrono>
@@ -377,6 +428,13 @@ namespace ps2x::iop
             message += hle ? "' physical IRX unavailable; using registered HLE provider"
                            : "' no HLE provider accepted the module; physical IRX was not loaded";
             loadOutcomes.push_back(message);
+            {
+                std::lock_guard<std::mutex> lk(g_iopProfEarlyMutex);
+                if (g_iopProfEarlyModules.size() < 64u)
+                    g_iopProfEarlyModules.emplace_back(std::string(path), hle);
+            }
+            if (auto fn = g_iopProfModule.load(std::memory_order_acquire))
+                fn(std::string(path).c_str(), hle);
             host.log(hle ? LogLevel::Info : LogLevel::Warning, message);
         }
 
@@ -846,7 +904,7 @@ namespace ps2x::iop
 
     bool IopSubsystem::isMemoryRange(uint32_t address, size_t size) const
     {
-        m_impl->join();
+        // Pure constant bounds check on fixed 2 MB IOP RAM; no IOP thread sync needed.
         return m_impl->emulator.isMemoryRange(address, size);
     }
 

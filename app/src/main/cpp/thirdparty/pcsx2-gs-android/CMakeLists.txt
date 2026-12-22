@@ -148,6 +148,7 @@ set(KAMITE_TEXTURE_SOURCES
 )
 add_library(pcsx2gs SHARED
     compat/Bridge.cpp
+    compat/GSDeepProfiler.cpp
     compat/NativeRender.cpp
     compat/NativeRenderVK.cpp
     compat/NativeScreen.cpp

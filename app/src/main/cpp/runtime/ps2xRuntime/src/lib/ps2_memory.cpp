@@ -3,6 +3,7 @@
 #include "runtime/ps2_native_screen.h"
 #include "runtime/ps2_listed_packets.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/deep_profiler.h"
 #include "ipu/ps2_ipu_compat.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
@@ -65,6 +66,9 @@ namespace
     // fresh vector the size of the whole chain and free it once processed. For buffers that big the heap returns
     // the pages to the OS every time (RtlFreeHeap -> ZwFreeVirtualMemory): ~4% of the game thread in fights.
     thread_local std::vector<ps2x::NoInitByteVector> t_chainPool;
+    thread_local size_t t_chainPoolBytes = 0u;
+    constexpr size_t kMaxRetainedChainBytes = 1u * 1024u * 1024u;
+    constexpr size_t kMaxChainPoolBytes = 8u * 1024u * 1024u;
     std::atomic<ps2x::dma::ChainObserver> g_chainObserver{nullptr};
     std::atomic<ps2x::dma::ChainPiecesObserver> g_chainPiecesObserver{nullptr};
     std::atomic<ps2x::listed::Lookup> g_listedLookup{nullptr};
@@ -78,6 +82,8 @@ namespace
         {
             ps2x::NoInitByteVector buffer = std::move(t_chainPool.back());
             t_chainPool.pop_back();
+            const size_t cap = buffer.capacity();
+            t_chainPoolBytes = (t_chainPoolBytes >= cap) ? (t_chainPoolBytes - cap) : 0u;
             buffer.clear();
             return buffer;
         }
@@ -86,9 +92,12 @@ namespace
 
     void recycleChainBuffer(ps2x::NoInitByteVector &&buffer)
     {
-        if (buffer.capacity() != 0u && t_chainPool.size() < 16u)
+        const size_t cap = buffer.capacity();
+        if (cap != 0u && cap <= kMaxRetainedChainBytes &&
+            t_chainPool.size() < 16u && t_chainPoolBytes + cap <= kMaxChainPoolBytes)
         {
             buffer.clear();
+            t_chainPoolBytes += cap;
             t_chainPool.push_back(std::move(buffer));
         }
     }
@@ -2150,6 +2159,26 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
             const uint32_t madr = m_ioRegisters[channelBase + 0x10];
             const uint32_t qwc = m_ioRegisters[channelBase + 0x20];
             m_dmaStartCount.fetch_add(1, std::memory_order_relaxed);
+            if (godhand::deepprof::active())
+            {
+                uint8_t ch = 99u;
+                switch (channelBase)
+                {
+                case 0x10008000u: ch = 0u; break;
+                case 0x10009000u: ch = 1u; break;
+                case 0x1000A000u: ch = 2u; break;
+                case 0x1000B000u: ch = 3u; break;
+                case 0x1000B400u: ch = 4u; break;
+                case 0x1000C000u: ch = 5u; break;
+                case 0x1000C400u: ch = 6u; break;
+                case 0x1000C800u: ch = 7u; break;
+                case 0x1000D000u: ch = 8u; break;
+                case 0x1000D400u: ch = 9u; break;
+                default: break;
+                }
+                if (ch < 10u)
+                    godhand::deepprof::recordDmaTransfer(ch, (qwc & 0xFFFFu) * 16u, 0u);
+            }
 
             // VIF1 with CHCR.DIR = 0 runs the other way: GS -> VIF1 FIFO -> memory (libgraph's store-image reads a
             // VRAM download this way, after TRXDIR = 1). The runtime used to treat the destination buffer as VIF

@@ -41,6 +41,7 @@ class SettingsDialog(
 ) : Dialog(context, R.style.Theme_GodHandFullscreenDialog) {
 
     private var activeTab = 0 // 0: Graphics, 1: Controls, 2: Sound, 3: Saves, 4: Cheats, 5: Logs
+    private var lastDeepProfileZip: File? = null
     private val tabButtons = mutableListOf<Button>()
     private lateinit var contentContainer: LinearLayout
     private lateinit var tabTitleTv: TextView
@@ -1641,7 +1642,37 @@ class SettingsDialog(
         }
         contentContainer.addView(btnGsDump, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
-        ).apply { setMargins(0, 4.dpToPx(), 0, 8.dpToPx()) })
+        ).apply { setMargins(0, 4.dpToPx(), 0, 4.dpToPx()) })
+
+        val btnLogsDeepExport = Button(context).apply {
+            text = "📦 1-TAP EXPORT DEEP PROFILE (.zip)"
+            textSize = 11f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_primary)
+            setTextColor(0xFFFDE047.toInt())
+            setOnClickListener {
+                Toast.makeText(context, "Building Deep Profile ZIP...", Toast.LENGTH_SHORT).show()
+                isEnabled = false
+                Thread {
+                    val res = com.owaissseeee.godhand.DeepProfilerExporter.export(context, settings)
+                    logView.post {
+                        isEnabled = true
+                        if (res.ok && res.zipFile != null) {
+                            lastDeepProfileZip = res.zipFile
+                            logView.text = "[DEEP PROFILE EXPORTED]\n${res.message}\n(Path copied to clipboard — share via DEVELOPER -> SHARE ZIP)\n\n" + logView.text
+                            Toast.makeText(context, "📦 ${res.message}", Toast.LENGTH_LONG).show()
+                            com.owaissseeee.godhand.DeepProfilerExporter.shareZip(context, res.zipFile)
+                        } else {
+                            logView.text = "[DEEP PROFILE EXPORT FAILED]\n${res.message}\n\n" + logView.text
+                            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+        contentContainer.addView(btnLogsDeepExport, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
+        ).apply { setMargins(0, 2.dpToPx(), 0, 8.dpToPx()) })
 
         val logScroll = ScrollView(context).apply {
             isNestedScrollingEnabled = true
@@ -1665,6 +1696,134 @@ class SettingsDialog(
     // 6. DEVELOPER TAB
     // ==========================================
     private fun buildDeveloperTab() {
+        addSectionHeader("DEEP PROFILER (0% COST WHEN OFF)")
+
+        val profStatusTv = TextView(context).apply {
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFFFDE68A.toInt())
+            setBackgroundColor(0xFF100A06.toInt())
+            setPadding(10.dpToPx(), 8.dpToPx(), 10.dpToPx(), 8.dpToPx())
+        }
+        fun refreshProfSummary() {
+            val txt = try { NativeBridge.getDeepProfilerSummary() } catch (_: Throwable) { null }
+            profStatusTv.text = txt ?: if (settings.deepProfilerEnabled) {
+                "Profiler: ON (waiting for frames...)"
+            } else {
+                "Profiler: OFF (0% overhead — no thread, no GPU timestamps, no table wrap)"
+            }
+        }
+        refreshProfSummary()
+        contentContainer.addView(profStatusTv, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 2.dpToPx(), 0, 6.dpToPx()) })
+
+        fun syncDeepProfState() {
+            try {
+                NativeBridge.setDeepProfilerMissingVuDir(
+                    com.owaissseeee.godhand.DeepProfilerExporter.getMissingVuDumpDir(context).absolutePath
+                )
+                NativeBridge.setDeepProfilerEnabled(settings.deepProfilerEnabled, settings.deepProfilerFlags())
+            } catch (_: Throwable) {}
+            refreshProfSummary()
+        }
+
+        addSwitchRow(
+            "Enable Deep Profiler",
+            "Default OFF (zero overhead). Captures CPU/GPU/EE/VU1/GS/shaders/TBDR/DMA/IOP/audio, uncompiled funcs, and merged drop/freeze anomalies.",
+            settings.deepProfilerEnabled
+        ) { enabled ->
+            settings.deepProfilerEnabled = enabled
+            syncDeepProfState()
+        }
+
+        addSwitchRow(
+            "Exact Dispatched Function Timing",
+            "Wraps dispatch table dynamically while profiler is ON for exact calls, self/inclusive ms, max ms, and caller edges. Restored when OFF.",
+            settings.deepProfilerExactFuncs
+        ) { enabled ->
+            settings.deepProfilerExactFuncs = enabled
+            if (settings.deepProfilerEnabled) syncDeepProfState()
+        }
+
+        addSwitchRow(
+            "Capture Missing VU1/VU0 Microprograms",
+            "Saves raw ≤16 KB .bin files for uncompiled VU images into the exported ZIP for future AOT compilation.",
+            settings.deepProfilerCaptureMissingVu1
+        ) { enabled ->
+            settings.deepProfilerCaptureMissingVu1 = enabled
+            if (settings.deepProfilerEnabled) syncDeepProfState()
+        }
+
+        val profBtnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 6.dpToPx(), 0, 4.dpToPx())
+        }
+        val btnExportProf = Button(context).apply {
+            text = "📦 EXPORT PROFILE (.zip)"
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_primary)
+            setTextColor(0xFFFFFFFF.toInt())
+        }
+        val btnShareProf = Button(context).apply {
+            text = "📤 SHARE ZIP"
+            textSize = 10.5f
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFF38BDF8.toInt())
+            isEnabled = (lastDeepProfileZip?.exists() == true)
+            setOnClickListener {
+                val zf = lastDeepProfileZip
+                if (zf == null || !com.owaissseeee.godhand.DeepProfilerExporter.shareZip(context, zf)) {
+                    Toast.makeText(context, "Export a profile ZIP first.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        btnExportProf.setOnClickListener {
+            btnExportProf.isEnabled = false
+            profStatusTv.text = "Exporting REPORT.md, JSON, CSV, missing items, logcat & ZIP..."
+            Thread {
+                val res = com.owaissseeee.godhand.DeepProfilerExporter.export(context, settings)
+                btnExportProf.post {
+                    btnExportProf.isEnabled = true
+                    if (res.ok && res.zipFile != null) {
+                        lastDeepProfileZip = res.zipFile
+                        btnShareProf.isEnabled = true
+                        profStatusTv.text = "✅ ${res.message}\n(Path copied to clipboard)"
+                        Toast.makeText(context, "📦 ${res.message}", Toast.LENGTH_LONG).show()
+                    } else {
+                        profStatusTv.text = "❌ ${res.message}"
+                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+        val btnProfRefresh = Button(context).apply {
+            text = "🔄 REFRESH"
+            textSize = 10.5f
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFFDE047.toInt())
+            setOnClickListener { refreshProfSummary() }
+        }
+        val btnProfReset = Button(context).apply {
+            text = "🗑 RESET"
+            textSize = 10.5f
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFCBD5E1.toInt())
+            setOnClickListener {
+                try { NativeBridge.resetDeepProfiler() } catch (_: Throwable) {}
+                refreshProfSummary()
+                Toast.makeText(context, "Deep Profiler session reset", Toast.LENGTH_SHORT).show()
+            }
+        }
+        profBtnRow.addView(btnExportProf, LinearLayout.LayoutParams(0, 36.dpToPx(), 1.6f).apply { setMargins(0, 0, 3.dpToPx(), 0) })
+        profBtnRow.addView(btnShareProf, LinearLayout.LayoutParams(0, 36.dpToPx(), 1.0f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
+        profBtnRow.addView(btnProfRefresh, LinearLayout.LayoutParams(0, 36.dpToPx(), 0.9f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
+        profBtnRow.addView(btnProfReset, LinearLayout.LayoutParams(0, 36.dpToPx(), 0.8f).apply { setMargins(3.dpToPx(), 0, 0, 0) })
+        contentContainer.addView(profBtnRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, 0, 0, 12.dpToPx()) })
+
         addSectionHeader("ASYNC VIF / VU1 QUEUE LIMITS (REAL-TIME)")
 
         val statusTv = TextView(context).apply {

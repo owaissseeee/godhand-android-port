@@ -1,6 +1,7 @@
 // Native EE functions: the registry and their installation (native.h); the shadow harness is shadow.cpp.
 
 #include "kamite/native/native.h"
+#include "runtime/deep_profiler.h"
 #if !defined(KAMITE_RELEASE)
 #include "kamite/native/shadow.h"
 #include "kamite/native/chain_digest.h"
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +76,21 @@ namespace kamite::native
         {
             const Installed &slot = g_installed[I];
             RealEnv env{rdram, runtime};
+            if (__builtin_expect(godhand::deepprof::active(), 0))
+            {
+                const int64_t t0 = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+                const bool accepted = (ctx->pc == slot.fn.address) && runNative(slot.fn, slot.fn.runReal, env, ctx);
+                const int64_t t1 = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+                godhand::deepprof::recordNativeEeCall(slot.fn.address, slot.fn.name, slot.fn.subsystem,
+                                                      t1 > t0 ? static_cast<uint64_t>(t1 - t0) : 0u, accepted);
+                if (!accepted)
+                    slot.held(rdram, ctx, runtime);
+                return;
+            }
             if (ctx->pc != slot.fn.address || !runNative(slot.fn, slot.fn.runReal, env, ctx))
                 slot.held(rdram, ctx, runtime); // declined: the slot's previous function
         }

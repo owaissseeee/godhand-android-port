@@ -884,10 +884,18 @@ namespace kamite::native::draw_list
             if (!e.shadow)
             {
                 ++g_rewriteWaits;
-                if (!ps2x::asyncvif::waitVuIdle(std::chrono::milliseconds(250)))
+                // Never let EEThread overwrite a live listed packet in guest RDRAM while VUThread is still reading it.
+                // Wait in 250 ms chunks while logging once per stall; abort only after 5.0 s as a deadlock guard.
+                uint32_t waitedChunks = 0u;
+                while (!ps2x::asyncvif::waitVuIdle(std::chrono::milliseconds(250)))
                 {
-                    if (g_rewriteTimeouts++ == 0u)
-                        std::fprintf(stderr, "[native] draw list: the VU worker stayed busy 250 ms (packet 0x%07x)\n", head);
+                    if (waitedChunks == 0u && g_rewriteTimeouts++ == 0u)
+                        std::fprintf(stderr, "[native] draw list: waiting for busy VU worker (packet 0x%07x)\n", head);
+                    if (++waitedChunks >= 20u)
+                    {
+                        std::fprintf(stderr, "[native] draw list: VU worker stayed busy >= 5s (packet 0x%07x), aborting wait\n", head);
+                        break;
+                    }
                 }
                 e.shadow = true; // (its job has run: the entry is for the record only now)
             }

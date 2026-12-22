@@ -115,10 +115,32 @@ class SettingsRepository(context: Context) {
     companion object {
         val isCortexA53OrPotato: Boolean by lazy {
             try {
+                val hw = android.os.Build.HARDWARE ?: ""
+                val board = android.os.Build.BOARD ?: ""
+                if (hw.contains("mt6765", ignoreCase = true) || board.contains("mt6765", ignoreCase = true) ||
+                    hw.contains("mt6762", ignoreCase = true) || board.contains("mt6762", ignoreCase = true)) {
+                    return@lazy true
+                }
                 val text = java.io.File("/proc/cpuinfo").readText()
-                text.contains("0xd03") || text.contains("0xd04") || text.contains("0xd05") ||
-                android.os.Build.HARDWARE.contains("mt6765", ignoreCase = true) ||
-                android.os.Build.BOARD.contains("mt6765", ignoreCase = true)
+                var hasAnyPart = false
+                var hasBigOrPrimeCore = false
+                val regex = Regex("""CPU part\s*:\s*(0x[0-9a-fA-F]+)""")
+                for (m in regex.findAll(text)) {
+                    val part = m.groupValues[1].removePrefix("0x").removePrefix("0X").toIntOrNull(16) ?: continue
+                    hasAnyPart = true
+                    // ARM Cortex-A7x/A7xx/X-series and Qualcomm Kryo Gold/Prime
+                    val isBig = part in listOf(
+                        0xd07, 0xd08, 0xd09, 0xd0a, 0xd0b, 0xd0d,
+                        0xd40, 0xd41, 0xd42, 0xd43, 0xd44, 0xd48, 0xd49,
+                        0xd4c, 0xd4d, 0xd4e, 0xd4f, 0xd81, 0xd82, 0xd85, 0xd87,
+                        0x800, 0x802, 0x804, 0xc00
+                    )
+                    if (isBig) {
+                        hasBigOrPrimeCore = true
+                        break
+                    }
+                }
+                if (hasAnyPart) !hasBigOrPrimeCore else false
             } catch (_: Throwable) { false }
         }
 
@@ -365,6 +387,31 @@ class SettingsRepository(context: Context) {
     var devMaxQueuedGifKb: Int
         get() = getSafeInt("dev_max_queued_gif_kb", 6144).coerceIn(512, 32768)
         set(value) = putInt("dev_max_queued_gif_kb", value.coerceIn(512, 32768))
+
+    // --- Deep Profiler (Default OFF — zero overhead when disabled) ---
+    var deepProfilerEnabled: Boolean
+        get() = prefs.getBoolean("deep_profiler_enabled", false)
+        set(value) = putBoolean("deep_profiler_enabled", value)
+
+    var deepProfilerExactFuncs: Boolean
+        get() = prefs.getBoolean("deep_profiler_exact_funcs", true)
+        set(value) = putBoolean("deep_profiler_exact_funcs", value)
+
+    var deepProfilerCaptureMissingVu1: Boolean
+        get() = prefs.getBoolean("deep_profiler_capture_vu1", true)
+        set(value) = putBoolean("deep_profiler_capture_vu1", value)
+
+    var deepProfilerAutoExportOnFreeze: Boolean
+        get() = prefs.getBoolean("deep_profiler_auto_export_freeze", false)
+        set(value) = putBoolean("deep_profiler_auto_export_freeze", value)
+
+    fun deepProfilerFlags(): Int {
+        var f = 0
+        if (deepProfilerExactFuncs) f = f or (1 shl 0)
+        if (deepProfilerCaptureMissingVu1) f = f or (1 shl 1)
+        if (deepProfilerAutoExportOnFreeze) f = f or (1 shl 2)
+        return f
+    }
 
     // --- Vibration & Haptics ---
     var vibrationEnabled: Boolean

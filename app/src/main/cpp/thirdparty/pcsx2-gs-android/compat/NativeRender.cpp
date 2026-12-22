@@ -10,6 +10,7 @@
 #include "NativeRender.h"
 #include "NativeCapture.h"
 #include "NativeTextures.h"
+#include "GSDeepProfiler.h"
 #include "pcsx2gs_api.h"
 
 #include "GS/GSState.h"
@@ -2992,6 +2993,8 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	{
 		++g_live.declined[X_NO_RECORD];
 		++L.declined[X_NO_RECORD];
+		if (pcsx2gs::prof::active())
+			pcsx2gs::prof::recordNativeRenderDraw(false, static_cast<uint32_t>(X_NO_RECORD));
 		return false;
 	}
 	// batching: the batch's records are exactly the GS's pending draw (a flush inside a record's packet splits it)
@@ -3072,8 +3075,12 @@ bool pcsx2gs::native::HW::Live(GSRendererHW& r)
 	{
 		++g_live.declined[why];
 		++L.declined[why];
+		if (pcsx2gs::prof::active())
+			pcsx2gs::prof::recordNativeRenderDraw(false, static_cast<uint32_t>(why));
 		return hand_back(why);
 	}
+	if (pcsx2gs::prof::active())
+		pcsx2gs::prof::recordNativeRenderDraw(true, 0u);
 
 	// the native shader's own decisions, on the derivation's values: its plan (Precise Depth learns here), nothing drawn
 	GsDraw g;

@@ -8,6 +8,10 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
+#include "runtime/deep_profiler.h"
+
+inline thread_local uint32_t t_profVuXgkicks = 0u;
+inline thread_local uint32_t t_profVuXgkickBytes = 0u;
 
 #include <algorithm>
 #include <bit>
@@ -1250,11 +1254,21 @@ inline void VU1Interpreter::finishXgkick()
                 m_activeMemory->submitGifPacket(GifPathId::Path1, joined.data(), static_cast<uint32_t>(joined.size()));
             else if (m_activeGs)
                 m_activeGs->processGIFPacket(joined.data(), static_cast<uint32_t>(joined.size()));
+            if (godhand::deepprof::active())
+            {
+                t_profVuXgkicks++;
+                t_profVuXgkickBytes += static_cast<uint32_t>(joined.size());
+            }
             m_xgkick.active = false;
             return;
         }
         g_nativeDrawsCut.fetch_add(1u, std::memory_order_relaxed);
         g_nativeDrawsCutBy[t_pendingNativeDraw.draw.program & 7u].fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (godhand::deepprof::active())
+    {
+        t_profVuXgkicks++;
+        t_profVuXgkickBytes += m_xgkick.totalBytes + static_cast<uint32_t>(before.size() + extra.size());
     }
     if (m_activeMemory)
     {
@@ -1338,6 +1352,11 @@ inline void VU1Interpreter::startXgkick(uint32_t qwordAddress, uint32_t kickPc)
 
         if (valid && totalBytes > 0u && totalBytes <= m_activeVuDataSize)
         {
+            if (godhand::deepprof::active())
+            {
+                t_profVuXgkicks++;
+                t_profVuXgkickBytes += totalBytes;
+            }
             if (__builtin_expect(sourceAddress + totalBytes <= m_activeVuDataSize, 1))
             {
                 // 99.99% Fast Path: Contiguous in VU1 memory — submit directly with ZERO intermediate copy!

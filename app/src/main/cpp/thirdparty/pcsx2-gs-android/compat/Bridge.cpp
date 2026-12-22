@@ -11,6 +11,8 @@
 #include "NativeScreen.h"
 #include "NativeTextures.h"
 #include "NativeFrame.h"
+#include "GSDeepProfiler.h"
+#include "GS/GSPerfMon.h"
 #if defined(__ANDROID__)
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
@@ -142,6 +144,9 @@ namespace
         options.SkipDuplicateFrames = false;
         options.TriFilter = TriFiltering::Off;
 #if defined(__ANDROID__)
+        // Disable motion-adaptive deinterlacing on Android: avoids double-height m_mad RT (~30 MB at 4x),
+        // eliminates two extra fullscreen TBDR passes per frame, and prevents alternating scanline discard artifacts.
+        options.InterlaceMode = GSInterlaceMode::Off;
         // On Android unified memory, Full preloading caches up to 1 GB of textures and drives RSS to OOM.
         // Partial still preloads <=512x512 / <=1024x256 textures cleanly while keeping RSS bounded.
         options.TexturePreloading = TexturePreloadingLevel::Partial;
@@ -482,6 +487,59 @@ gs_open_success:
         std::memcpy(g_regs + 0x1080, &regs->siglblid, 8);
         pcsx2gs::frame::GsVSync();
         GSvsync((regs->csr & 0x2000u) ? 0u : 1u, true);
+        static bool s_dpGpuTimingOn = false;
+        if (pcsx2gs::prof::active())
+        {
+            if (g_gs_device && !s_dpGpuTimingOn)
+            {
+                s_dpGpuTimingOn = g_gs_device->SetGPUTimingEnabled(true);
+            }
+            pcsx2gs::prof::recordPerfMonFrame(
+                g_perfmon.GetCounter(GSPerfMon::DrawCalls),
+                g_perfmon.GetCounter(GSPerfMon::Prim),
+                g_perfmon.GetCounter(GSPerfMon::Draw),
+                g_perfmon.GetCounter(GSPerfMon::RenderPasses),
+                g_perfmon.GetCounter(GSPerfMon::Barriers),
+                g_perfmon.GetCounter(GSPerfMon::Readbacks),
+                g_perfmon.GetCounter(GSPerfMon::TextureCopies),
+                g_perfmon.GetCounter(GSPerfMon::TextureUploads),
+                g_perfmon.GetCounter(GSPerfMon::Swizzle),
+                g_perfmon.GetCounter(GSPerfMon::Unswizzle),
+                g_perfmon.GetCounter(GSPerfMon::SyncPoint));
+            static uint32_t s_dpMemTick = 0;
+            if ((++s_dpMemTick & 15u) == 0u)
+            {
+                uint64_t srcB = 0, tgtB = 0, hashB = 0, vmaUsed = 0, vmaBudget = 0, vmaAlloc = 0;
+                if (g_texture_cache)
+                {
+                    srcB = g_texture_cache->GetSourceMemoryUsage();
+                    tgtB = g_texture_cache->GetTargetMemoryUsage();
+                    hashB = g_texture_cache->GetTotalHashCacheMemoryUsage();
+                }
+#if defined(__ANDROID__)
+                if (g_gs_device && g_gs_device->GetRenderAPI() == RenderAPI::Vulkan)
+                {
+                    if (auto *vk = static_cast<GSDeviceVK *>(g_gs_device.get()); vk && vk->GetAllocator())
+                    {
+                        VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+                        vmaGetHeapBudgets(vk->GetAllocator(), budgets);
+                        for (u32 h = 0; h < VK_MAX_MEMORY_HEAPS; ++h)
+                        {
+                            vmaUsed += budgets[h].usage;
+                            vmaBudget += budgets[h].budget;
+                            vmaAlloc += budgets[h].statistics.allocationBytes;
+                        }
+                    }
+                }
+#endif
+                pcsx2gs::prof::recordMemoryStats(srcB, tgtB, hashB, vmaUsed, vmaBudget, vmaAlloc);
+            }
+        }
+        else if (g_gs_device && s_dpGpuTimingOn)
+        {
+            g_gs_device->SetGPUTimingEnabled(false);
+            s_dpGpuTimingOn = false;
+        }
         WritePresentStats();
 
         // Process pending texture pack folder changes safely on GSThread at frame boundary

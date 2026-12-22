@@ -12,6 +12,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ps2_save_state.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/deep_profiler.h"
 #include "runtime/ps2_async_vif.h"
 #include "ps2_runtime.h"
 // Guest RAM ranges the runtime reserves for itself (RPC/TLS/boot-mode pools, callback stacks, legacy pools); only
@@ -1764,6 +1765,9 @@ namespace godhand
                     }
                     if (!ok)
                     {
+                        if (godhand::deepprof::active())
+                            godhand::deepprof::recordAnomaly(godhand::deepprof::kSevWarn, godhand::deepprof::kAnomBadClothPtr,
+                                                             cloth, 1u, "Cloth_AddWind blocked corrupted/null pointer");
                         if (ctx)
                             ctx->pc = GPR_U32(ctx, 31);
                         return;
@@ -1823,6 +1827,8 @@ namespace godhand
                     const uint64_t frame = g_esp07FrameSeq.load(std::memory_order_relaxed);
                     if (frame == g_esp07LastFrame)
                     {
+                        if (godhand::deepprof::active())
+                            godhand::deepprof::recordEspFilterFrame(1u, 0u);
                         if (ctx)
                             ctx->pc = GPR_U32(ctx, 31);
                         return;
@@ -1878,6 +1884,8 @@ namespace godhand
                             {
                                 workMask[wordIdx] &= ~bit;
                                 modified = true;
+                                if (godhand::deepprof::active())
+                                    godhand::deepprof::recordEspFilterFrame(0u, 1u);
                             }
                         }
                     }

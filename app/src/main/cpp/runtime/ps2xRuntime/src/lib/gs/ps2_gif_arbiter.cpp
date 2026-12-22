@@ -5,6 +5,9 @@
 namespace
 {
     thread_local std::vector<std::vector<uint8_t>> s_packetPool;
+    thread_local size_t s_packetPoolBytes = 0u;
+    constexpr size_t kMaxRetainedPacketBytes = 1u * 1024u * 1024u;
+    constexpr size_t kMaxPacketPoolBytes = 8u * 1024u * 1024u;
 }
 
 GifArbiter::GifArbiter(ProcessPacketFn processFn)
@@ -39,6 +42,8 @@ void GifArbiter::submit(GifPathId pathId, const uint8_t *data, uint32_t sizeByte
     {
         pkt.data = std::move(s_packetPool.back());
         s_packetPool.pop_back();
+        const size_t cap = pkt.data.capacity();
+        s_packetPoolBytes = (s_packetPoolBytes >= cap) ? (s_packetPoolBytes - cap) : 0u;
     }
     pkt.data.assign(data, data + sizeBytes);
     m_queue.push_back(std::move(pkt));
@@ -75,8 +80,13 @@ void GifArbiter::drain()
     }
     for (GifArbiterPacket &pkt : m_queue)
     {
-        if (s_packetPool.size() < 64u && pkt.data.capacity() != 0u)
+        const size_t cap = pkt.data.capacity();
+        if (s_packetPool.size() < 64u && cap != 0u && cap <= kMaxRetainedPacketBytes &&
+            s_packetPoolBytes + cap <= kMaxPacketPoolBytes)
+        {
+            s_packetPoolBytes += cap;
             s_packetPool.push_back(std::move(pkt.data));
+        }
     }
     m_queue.clear();
 }

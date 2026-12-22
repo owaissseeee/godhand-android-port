@@ -34,6 +34,10 @@
 #include <map>
 #include <optional>
 #include <span>
+extern void ps2x_iop_notify_missing_import(const char *modName, uint32_t nid);
+extern void ps2x_iop_notify_steps(uint64_t steps, uint64_t ns);
+extern bool ps2x_iop_profiler_steps_active() noexcept;
+
 #include <sstream>
 #include <utility>
 
@@ -443,6 +447,7 @@ namespace ps2x::iop::detail
             std::ostringstream out;
             out << "[IOP] unhandled import " << call.library << ':' << call.ordinal
                 << " version=0x" << std::hex << call.version << " pc=0x" << cpu.pc;
+            ps2x_iop_notify_missing_import(call.library.c_str(), call.ordinal);
             log(LogLevel::Warning, out.str());
             setV0(0);
             return ImportDisposition::Missing;
@@ -772,6 +777,8 @@ namespace ps2x::iop::detail
             activeCpu = &cpu;
             g_iopLogCpu = &cpu;
             const uint64_t start = totalInstructions;
+            const bool timeSteps = ps2x_iop_profiler_steps_active();
+            const auto tStart = timeSteps ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             static const bool s_iopBlocksEnabled = []
             {
                 const char *v = std::getenv("PS2X_IOP_BLOCKS");
@@ -820,7 +827,14 @@ namespace ps2x::iop::detail
             }
             activeCpu = previous;
             g_iopLogCpu = previous;
-            return static_cast<uint32_t>(totalInstructions - start);
+            const uint32_t ranTotal = static_cast<uint32_t>(totalInstructions - start);
+            if (ranTotal > 0u && timeSteps)
+            {
+                const uint64_t ns = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tStart).count());
+                ps2x_iop_notify_steps(ranTotal, ns);
+            }
+            return ranTotal;
         }
 
         uint32_t callFunction(uint32_t address,

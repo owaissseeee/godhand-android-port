@@ -6,6 +6,7 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_threaded_backend.h"
 #include "runtime/performance_profiler.h"
+#include "runtime/deep_profiler.h"
 #include "runtime/ps2_async_vif.h"
 #if defined(GODHAND_PGO_GEN)
 #include <array>
@@ -104,6 +105,8 @@ namespace godhand
             return text;
         }
 
+        std::atomic<uint32_t> g_peakRssMb{0u};
+
         long getProcessRssMb()
         {
 #if defined(__ANDROID__) || defined(__linux__)
@@ -115,7 +118,13 @@ namespace godhand
             {
                 std::fclose(fp);
                 long pageSize = sysconf(_SC_PAGESIZE);
-                return (residentPages * pageSize) / (1024 * 1024);
+                const long mb = (residentPages * pageSize) / (1024 * 1024);
+                uint32_t cur = g_peakRssMb.load(std::memory_order_relaxed);
+                while (mb > 0 && static_cast<uint32_t>(mb) > cur &&
+                       !g_peakRssMb.compare_exchange_weak(cur, static_cast<uint32_t>(mb), std::memory_order_relaxed))
+                {
+                }
+                return mb;
             }
             std::fclose(fp);
 #endif
@@ -523,6 +532,9 @@ namespace godhand
                                       vuQ, vsyncQ, audFill, audUnderruns, getProcessRssMb());
                         LOG_FREEZE_WARN("%s", note);
                         godhand_perf_log_note(note);
+                        if (godhand::deepprof::active())
+                            godhand::deepprof::recordAnomaly(godhand::deepprof::kSevFreeze, godhand::deepprof::kAnomWatchdogStall,
+                                                             eePc, static_cast<uint64_t>(stallMs), note);
                     }
 
                     if (stallMs >= 2500)
@@ -554,6 +566,9 @@ namespace godhand
                                 LOG_FREEZE_WARN(">>> Watchdog auto-unsticking EE VBlank spinlock at 0x%08X (advanced vblank %u -> %u) <<<",
                                                 schedPc, currentVblank, currentVblank + 2);
                                 godhand_perf_log_note("[WATCHDOG] Auto-unstuck VBlank spinlock >= 2500 ms");
+                                if (godhand::deepprof::active())
+                                    godhand::deepprof::recordAnomaly(godhand::deepprof::kSevWarn, godhand::deepprof::kAnomVblankUnstick,
+                                                                     schedPc, static_cast<uint64_t>(currentVblank), "Auto-unstuck VBlank spinlock");
                                 notifyFrameHeartbeat();
                             }
                         }
@@ -569,6 +584,9 @@ namespace godhand
                                   static_cast<long long>(totalStallMs));
                     LOG_FREEZE_WARN("%s", recNote);
                     godhand_perf_log_note(recNote);
+                    if (godhand::deepprof::active())
+                        godhand::deepprof::recordAnomaly(godhand::deepprof::kSevInfo, godhand::deepprof::kAnomWatchdogResume,
+                                                         0u, static_cast<uint64_t>(totalStallMs), recNote);
                     isStalled = false;
                     dumpedFullDiag = false;
                 }
@@ -723,4 +741,9 @@ namespace godhand
     }
 
 } // namespace godhand
+
+extern "C" uint32_t godhand_watchdog_get_peak_rss_mb()
+{
+    return godhand::g_peakRssMb.load(std::memory_order_relaxed);
+}
 

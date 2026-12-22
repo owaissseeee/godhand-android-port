@@ -32,27 +32,40 @@ namespace ps2_stubs
         const uint32_t size = readStackU32(rdram, ctx, 20);
         if (size != 0u && srcAddr != 0u && dstAddr != 0u)
         {
-            static thread_local ps2x::NoInitByteVector tlsPayload;
-            if (tlsPayload.capacity() > (1024u * 1024u) && size <= 65536u)
+            const uint8_t *directSrc = getConstMemPtr(rdram, srcAddr);
+            if (runtime && directSrc && directSrc >= rdram && directSrc < rdram + PS2_RAM_SIZE &&
+                size <= static_cast<uint32_t>((rdram + PS2_RAM_SIZE) - directSrc))
             {
-                ps2x::NoInitByteVector().swap(tlsPayload);
-            }
-            tlsPayload.resize(size);
-            bool valid = runtime != nullptr;
-            for (uint32_t i = 0; i < size; ++i)
-            {
-                const uint8_t *src = getConstMemPtr(rdram, srcAddr + i);
-                if (!src)
+                if (!runtime->writeIopMemory(dstAddr, directSrc, size))
                 {
-                    valid = false;
-                    break;
+                    setReturnS32(ctx, 0);
+                    return;
                 }
-                tlsPayload[i] = *src;
             }
-            if (!valid || !runtime->writeIopMemory(dstAddr, tlsPayload.data(), size))
+            else
             {
-                setReturnS32(ctx, 0);
-                return;
+                static thread_local ps2x::NoInitByteVector tlsPayload;
+                if (tlsPayload.capacity() > (1024u * 1024u) && size <= 65536u)
+                {
+                    ps2x::NoInitByteVector().swap(tlsPayload);
+                }
+                tlsPayload.resize(size);
+                bool valid = runtime != nullptr;
+                for (uint32_t i = 0; i < size; ++i)
+                {
+                    const uint8_t *src = getConstMemPtr(rdram, srcAddr + i);
+                    if (!src)
+                    {
+                        valid = false;
+                        break;
+                    }
+                    tlsPayload[i] = *src;
+                }
+                if (!valid || !runtime->writeIopMemory(dstAddr, tlsPayload.data(), size))
+                {
+                    setReturnS32(ctx, 0);
+                    return;
+                }
             }
         }
 
@@ -837,19 +850,32 @@ namespace ps2_stubs
                                                                     });
                 }
                 const uint32_t sizeBytes = static_cast<uint32_t>(xfer.size);
+                const uint8_t *directSrc = getConstMemPtr(rdram, xfer.src);
+                const bool isDirectRdram = directSrc && directSrc >= rdram && directSrc < rdram + PS2_RAM_SIZE &&
+                                           sizeBytes <= static_cast<uint32_t>((rdram + PS2_RAM_SIZE) - directSrc);
+                const uint8_t *payloadPtr = directSrc;
                 std::array<uint8_t, 16384u> stackPayload;
                 static thread_local ps2x::NoInitByteVector tlsHeapPayload;
-                uint8_t *payloadPtr = stackPayload.data();
-                if (sizeBytes > stackPayload.size())
+                if (!isDirectRdram)
                 {
-                    if (tlsHeapPayload.capacity() > (2u * 1024u * 1024u) && sizeBytes <= 262144u)
+                    uint8_t *copyPtr = stackPayload.data();
+                    if (sizeBytes > stackPayload.size())
                     {
-                        ps2x::NoInitByteVector().swap(tlsHeapPayload);
+                        if (tlsHeapPayload.capacity() > (2u * 1024u * 1024u) && sizeBytes <= 262144u)
+                        {
+                            ps2x::NoInitByteVector().swap(tlsHeapPayload);
+                        }
+                        tlsHeapPayload.resize(sizeBytes);
+                        copyPtr = tlsHeapPayload.data();
                     }
-                    tlsHeapPayload.resize(sizeBytes);
-                    payloadPtr = tlsHeapPayload.data();
+                    if (!readEeRange(rdram, xfer.src, copyPtr, sizeBytes))
+                    {
+                        ok = false;
+                        break;
+                    }
+                    payloadPtr = copyPtr;
                 }
-                if (!readEeRange(rdram, xfer.src, payloadPtr, sizeBytes) || !runtime->writeIopMemory(xfer.dest, payloadPtr, sizeBytes))
+                if (!runtime->writeIopMemory(xfer.dest, payloadPtr, sizeBytes))
                 {
                     ok = false;
                     break;

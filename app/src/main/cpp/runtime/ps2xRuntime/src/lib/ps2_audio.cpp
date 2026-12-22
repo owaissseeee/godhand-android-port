@@ -1,5 +1,6 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/deep_profiler.h"
 #include "ps2_host_backend.h"
 
 namespace ps2x::iop
@@ -271,7 +272,13 @@ struct PS2AudioBackend::Impl
     std::array<int16_t, kRingSamples> ring{};
     size_t read = 0u;
     size_t queued = 0u;
+#if defined(__ANDROID__)
+    // Start draining after ~64 ms buffered instead of 21 ms so playback builds headroom toward kRateTargetSamples (170 ms)
+    // instead of hugging 11-13% fill and underrunning on every minor frame spike.
+    static constexpr size_t kPrimeSamples = 6144u;
+#else
     static constexpr size_t kPrimeSamples = 2048u;
+#endif
     static constexpr size_t kRateTargetSamples = 16384u;
     static constexpr int32_t kFadeFrames = 128;
     bool primed = false;
@@ -319,6 +326,13 @@ struct PS2AudioBackend::Impl
         Impl *owner = streamOwner;
         if (!owner)
             return;
+        const bool dpAudio = godhand::deepprof::active();
+        const int64_t dpAudioStart = dpAudio
+                                         ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                               std::chrono::steady_clock::now().time_since_epoch())
+                                               .count()
+                                         : 0;
+        bool dpUnderrun = false;
         std::lock_guard<std::mutex> lock(owner->pcmMutex);
         owner->requestedFrames += frames;
         if (!owner->primed && owner->queued >= kPrimeSamples)
@@ -341,6 +355,7 @@ struct PS2AudioBackend::Impl
         {
             if (owner->primed && owner->queued < 4u)
             {
+                dpUnderrun = true;
                 // Soft underrun avoidance: do not abruptly unprime/chop to silence with clicking artifacts.
                 // Smoothly decay the last valid output sample to maintain waveform continuity.
                 owner->lastOutput[0] = static_cast<int16_t>(owner->lastOutput[0] * 0.88f);
@@ -396,6 +411,17 @@ struct PS2AudioBackend::Impl
         const float master = s_audioMuted.load(std::memory_order_relaxed)
                                  ? 0.0f
                                  : s_masterVolume.load(std::memory_order_relaxed);
+        if (dpAudio)
+        {
+            const int64_t dpAudioEnd = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
+            const uint32_t fillPct = static_cast<uint32_t>(std::clamp((owner->queued * 100.0) / kRingSamples, 0.0, 100.0));
+            godhand::deepprof::recordAudioCallback(
+                frames, fillPct, static_cast<float>(ratio),
+                dpAudioEnd > dpAudioStart ? static_cast<uint64_t>(dpAudioEnd - dpAudioStart) : 0u,
+                dpUnderrun, owner->queued >= (kRingSamples - 256u));
+        }
         if (master < 0.001f)
         {
             std::fill_n(output, requested, int16_t{0});

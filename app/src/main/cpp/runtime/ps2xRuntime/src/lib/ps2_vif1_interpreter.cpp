@@ -1,7 +1,10 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_vu1_hooks.h"
+#include "runtime/deep_profiler.h"
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 #include <cstdlib>
@@ -756,11 +759,28 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
         }
         else if (opcode == VIF_FLUSHE || opcode == VIF_FLUSH || opcode == VIF_FLUSHA)
         {
+            if (godhand::deepprof::active())
+                godhand::deepprof::recordVifOp(1u, 16u, false, 0u);
             return true;
         }
         else if (opcode == VIF_MSCAL || opcode == VIF_MSCALF)
         {
+            if (godhand::deepprof::active())
+                godhand::deepprof::recordVifOp(2u, 16u, false, 0u);
             uint32_t startPC = (uint32_t)imm * 8u;
+            if (__builtin_expect(startPC >= PS2_VU1_CODE_SIZE, 0))
+            {
+                static std::atomic<uint32_t> s_badMscalLogs{0u};
+                const uint32_t n = s_badMscalLogs.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (n <= 16u)
+                {
+                    std::fprintf(stderr,
+                                 "[vif1] out-of-range %s startPC=0x%x (imm=0x%x, pos=%u/%u, top=%u, itop=%u, cmd=0x%08x)\n",
+                                 opcode == VIF_MSCAL ? "MSCAL" : "MSCALF",
+                                 startPC, static_cast<unsigned>(imm), pos, sizeBytes,
+                                 vif1_regs.tops & 0x3FFu, vif1_regs.itops & 0x3FFu, cmd);
+                }
+            }
 
             const uint32_t runTop = vif1_regs.tops & 0x3FFu;
             const uint32_t runItop = vif1_regs.itops & 0x3FFu;
@@ -780,6 +800,8 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
         }
         else if (opcode == VIF_MSCNT)
         {
+            if (godhand::deepprof::active())
+                godhand::deepprof::recordVifOp(3u, 16u, false, 0u);
             const uint32_t runTop = vif1_regs.tops & 0x3FFu;
             const uint32_t runItop = vif1_regs.itops & 0x3FFu;
             vif1_regs.top = runTop;
@@ -856,6 +878,8 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
 
             if (qwCount > 0)
             {
+                if (godhand::deepprof::active())
+                    godhand::deepprof::recordVifOp(4u, 16u, false, qwCount * 16u);
                 const bool directHl = (opcode == VIF_DIRECTHL);
                 uint32_t imageQw = 0u;
                 if (m_vif1PendingPath2ImageQwc != 0u)
@@ -976,7 +1000,13 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
                 else if (vl != 3u && tryUnpackFast(m_vu1Data, vuAddr, srcBase, writeVectorCount, vl, static_cast<uint32_t>(components), zeroExtend,
                                                    add ? mode : 0u, cl, wl, vif1_regs.row))
                 {
+                    if (godhand::deepprof::active())
+                        godhand::deepprof::recordVifOp(5u, (vl << 2) | (static_cast<uint32_t>(components - 1) & 3u), true, writeVectorCount * bytesPerVector);
                     firstWrite = writeVectorCount;
+                }
+                else if (godhand::deepprof::active())
+                {
+                    godhand::deepprof::recordVifOp(6u, (vl << 2) | (static_cast<uint32_t>(components - 1) & 3u), false, writeVectorCount * bytesPerVector);
                 }
                 for (uint32_t writeIndex = firstWrite; writeIndex < writeVectorCount; ++writeIndex)
                 {

@@ -8,6 +8,7 @@
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
+#include "GSDeepProfiler.h"
 #include "Host.h"
 
 #include "common/Console.h"
@@ -379,6 +380,17 @@ bool GSDeviceOGL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
 
 	if (m_is_gles && GLAD_GL_KHR_parallel_shader_compile)
 		glMaxShaderCompilerThreadsKHR(4);
+
+	pcsx2gs::prof::setRendererInfo(
+		m_is_gles ? "OpenGL ES" : "OpenGL",
+		reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
+		reinterpret_cast<const char*>(glGetString(GL_VERSION)),
+		0u, 0u,
+		m_features.framebuffer_fetch,
+		true,
+		false,
+		m_has_clip_control,
+		m_features.vs_expand);
 
 	// because of fbo bindings below...
 	GLState::Clear();
@@ -1437,7 +1449,17 @@ void GSDeviceOGL::EndPresent()
 	if (m_gpu_timing_enabled)
 		PopTimestampQuery();
 
+	const bool dpGl = pcsx2gs::prof::active();
+	const auto dpSwapT0 = dpGl ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	m_gl_context->SwapBuffers();
+	if (dpGl)
+	{
+		pcsx2gs::prof::recordPhaseNs(pcsx2gs::prof::kPhasePresent,
+			static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpSwapT0).count()));
+		const GLenum err = glGetError();
+		if (err != GL_NO_ERROR)
+			pcsx2gs::prof::recordGlError(static_cast<uint32_t>(err));
+	}
 
 	static std::chrono::steady_clock::time_point s_last_present{};
 	static u32 s_last_warm_saved_count = 0;
@@ -1518,7 +1540,10 @@ void GSDeviceOGL::PopTimestampQuery()
 
 		u64 result = 0;
 		glGetQueryObjectui64v(m_timestamp_queries[m_read_timestamp_query], GL_QUERY_RESULT, &result);
-		m_accumulated_gpu_time += static_cast<float>(static_cast<double>(result) / 1000000.0);
+		const double ms = static_cast<double>(result) / 1000000.0;
+		m_accumulated_gpu_time += static_cast<float>(ms);
+		if (pcsx2gs::prof::active())
+			pcsx2gs::prof::recordGpuFrameMs(ms);
 		m_read_timestamp_query = (m_read_timestamp_query + 1) % NUM_TIMESTAMP_QUERIES;
 		m_waiting_timestamp_queries--;
 	}

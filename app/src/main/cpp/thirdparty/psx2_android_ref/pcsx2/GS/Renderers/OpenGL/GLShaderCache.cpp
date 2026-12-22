@@ -4,6 +4,8 @@
 #include "GS/Renderers/OpenGL/GLShaderCache.h"
 #include "GS/GS.h"
 #include "GS/GSShaderCompileIndicator.h"
+#include "GSDeepProfiler.h"
+#include <chrono>
 
 #include "Config.h"
 #include "ShaderCacheVersion.h"
@@ -498,6 +500,8 @@ std::optional<GLProgram> GLShaderCache::GetProgram(
 #ifdef PCSX2_DEVBUILD
 		Console.WriteLn("Time to create program from binary: %.2fms", timer.GetTimeMilliseconds());
 #endif
+		if (pcsx2gs::prof::active())
+			pcsx2gs::prof::recordGlProgramCompile(key.fragment_source_hash_low, 0u, true, false);
 
 		return std::optional<GLProgram>(std::move(prog));
 	}
@@ -606,7 +610,15 @@ std::optional<GLProgram> GLShaderCache::CompileAndAddProgram(const CacheIndexKey
 	Common::Timer timer;
 #endif
 
+	const bool dpGlComp = pcsx2gs::prof::active();
+	const auto dpGlT0 = dpGlComp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	std::optional<GLProgram> prog = CompileProgram(vertex_shader, fragment_shader, callback, true);
+	if (dpGlComp)
+	{
+		const uint64_t ns = static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpGlT0).count());
+		pcsx2gs::prof::recordGlProgramCompile(key.fragment_source_hash_low, ns, false, !prog.has_value());
+	}
 	if (!prog)
 		return std::nullopt;
 
@@ -706,6 +718,8 @@ std::optional<GLProgram> GLShaderCache::GetComputeProgram(const std::string_view
 #ifdef PCSX2_DEVBUILD
 		Console.WriteLn("Time to create program from binary: %.2fms", timer.GetTimeMilliseconds());
 #endif
+		if (pcsx2gs::prof::active())
+			pcsx2gs::prof::recordGlProgramCompile(key.fragment_source_hash_low, 0u, true, false);
 
 		return std::optional<GLProgram>(std::move(prog));
 	}

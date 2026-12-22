@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_aspect.h"
 #include "runtime/gs/gs_frame_list.h"
 #include "runtime/performance_profiler.h"
+#include "runtime/deep_profiler.h"
 
 #include <cinttypes>
 #include <cstddef>
@@ -62,6 +63,10 @@ namespace
     std::atomic<bool> g_nativeOnNow{false};
     uint32_t(*g_nativeEvidence)(const char *) = nullptr;
     uint32_t(*g_nativePictures)(const char *) = nullptr;
+    void(*g_profSetEnabled)(int32_t, uint32_t) = nullptr;
+    void(*g_profReset)() = nullptr;
+    uint32_t(*g_profSnapshot)(char *, uint32_t) = nullptr;
+    void(*g_profFrameDelta)(float *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, float *) = nullptr;
     std::atomic<bool> g_pendingShaderFlush{false};
     std::atomic<bool> g_pendingShaderFlushWait{false};
     std::mutex g_shaderFlushMutex;
@@ -423,6 +428,34 @@ bool GSPcsx2Backend::Requested()
                 if (const auto nativePictures = reinterpret_cast<uint32_t(*)(const char *)>(dlsym(module, "pcsx2gs_native_pictures")))
                     g_nativePictures = nativePictures;
             }
+        }
+        // Always bind Deep Profiler exports (libpcsx2gs is linked directly on Android, so !g_api is skipped).
+        {
+            void *symMod = dlopen("libpcsx2gs.so", RTLD_NOLOAD | RTLD_LAZY);
+            if (!symMod)
+                symMod = RTLD_DEFAULT;
+            if (!g_profSetEnabled)
+                g_profSetEnabled = reinterpret_cast<void(*)(int32_t, uint32_t)>(dlsym(symMod, "pcsx2gs_profiler_set_enabled"));
+            if (!g_profReset)
+                g_profReset = reinterpret_cast<void(*)()>(dlsym(symMod, "pcsx2gs_profiler_reset"));
+            if (!g_profSnapshot)
+                g_profSnapshot = reinterpret_cast<uint32_t(*)(char *, uint32_t)>(dlsym(symMod, "pcsx2gs_profiler_snapshot"));
+            if (!g_profFrameDelta)
+                g_profFrameDelta = reinterpret_cast<void(*)(float *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, float *)>(dlsym(symMod, "pcsx2gs_profiler_frame_delta"));
+            if (!g_profSnapshot)
+                g_profSnapshot = reinterpret_cast<uint32_t(*)(char *, uint32_t)>(dlsym(RTLD_DEFAULT, "pcsx2gs_profiler_snapshot"));
+            if (!g_profSetEnabled)
+                g_profSetEnabled = reinterpret_cast<void(*)(int32_t, uint32_t)>(dlsym(RTLD_DEFAULT, "pcsx2gs_profiler_set_enabled"));
+            if (!g_profReset)
+                g_profReset = reinterpret_cast<void(*)()>(dlsym(RTLD_DEFAULT, "pcsx2gs_profiler_reset"));
+            if (!g_profFrameDelta)
+                g_profFrameDelta = reinterpret_cast<void(*)(float *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t *, float *)>(dlsym(RTLD_DEFAULT, "pcsx2gs_profiler_frame_delta"));
+            godhand::deepprof::setGsSnapshotProvider(g_profSnapshot);
+            godhand::deepprof::setGsControlProvider(g_profSetEnabled, g_profReset);
+            __android_log_print(ANDROID_LOG_INFO, "GodHandNative", "[gs] profiler hooks bound: snap=%p ctrl=%p delta=%p",
+                                reinterpret_cast<void*>(g_profSnapshot),
+                                reinterpret_cast<void*>(g_profSetEnabled),
+                                reinterpret_cast<void*>(g_profFrameDelta));
         }
         if (g_api)
         {
@@ -1208,13 +1241,35 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
             }
 
             // Zero-overhead Spike Detector: triggers telemetry snapshot only when a true frame drop occurs
-            if (g_perfSpikeLoggingEnabled.load(std::memory_order_relaxed) || deltaMs >= 100.0f) {
+            if (g_perfSpikeLoggingEnabled.load(std::memory_order_relaxed) || godhand::deepprof::active() || deltaMs >= 100.0f) {
                 // Adaptive threshold: 60 FPS mode uses >= 24.0 ms; 30 FPS mode uses >= 44.0 ms
                 const float curGameFps = g_statGameFps.load(std::memory_order_relaxed);
                 const float spikeThreshold = (curGameFps >= 45.0f) ? 24.0f : 44.0f;
                 if (deltaMs >= spikeThreshold) {
                     godhand_perf_record_spike(GSPcsx2Backend::Presents(), deltaMs, presentDurationMs);
                 }
+            }
+            if (godhand::deepprof::active()) {
+                godhand::deepprof::FrameRecord fr{};
+                fr.frameNumber = GSPcsx2Backend::Presents();
+                fr.timestampNs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                           presentEnd.time_since_epoch()).count());
+                fr.frametimeMs = deltaMs;
+                fr.presentMs = presentDurationMs;
+                fr.eeWorkMs = g_perfLastEeWorkMs.load(std::memory_order_relaxed);
+                fr.eeIdleMs = g_perfLastEeIdleMs.load(std::memory_order_relaxed);
+                fr.hostWaitMs = static_cast<float>(g_perfHostWaitNs.load(std::memory_order_relaxed)) * 1e-6f;
+                fr.rawGifMs = rawGifMs;
+                fr.nativeDrawMs = nativeDrawMs;
+                fr.vu1QueueDepth = ps2_async_vif_get_queue_depth();
+                fr.topGuestPc = g_perfLastActiveGuestPc.load(std::memory_order_relaxed);
+                ps2_audio_get_stats(&fr.audioFillPct, &fr.audioUnderruns);
+                if (g_profFrameDelta) {
+                    g_profFrameDelta(&fr.gpuMs, &fr.drawCalls, &fr.prims, &fr.renderPasses,
+                                     &fr.barriers, &fr.readbacks, &fr.textureUploads,
+                                     &fr.shaderCompiles, &fr.shaderCompileMs);
+                }
+                godhand::deepprof::recordFrameEnd(fr);
             }
         }
     }
@@ -1459,8 +1514,9 @@ void godhand_perf_record_spike(
     float totalFrametimeMs,
     float gsPresentTimeMs
 ) {
-    // Always record engine freezes (>= 100ms) even if general drop logger is off
-    if (!g_perfSpikeLoggingEnabled.load(std::memory_order_relaxed) && totalFrametimeMs < 100.0f) {
+    // Always record engine freezes (>= 100ms) or when Deep Profiler / drop logger is enabled
+    const bool dpOn = godhand::deepprof::active();
+    if (!g_perfSpikeLoggingEnabled.load(std::memory_order_relaxed) && !dpOn && totalFrametimeMs < 100.0f) {
         return;
     }
 
@@ -1583,6 +1639,13 @@ void godhand_perf_record_spike(
         appendSpikeLineToDisk(entry);
     }
 
+    if (dpOn) {
+        godhand::deepprof::recordAnomaly(
+            totalFrametimeMs >= 100.0f ? godhand::deepprof::kSevFreeze : godhand::deepprof::kSevWarn,
+            totalFrametimeMs >= 100.0f ? godhand::deepprof::kAnomFrameFreeze : godhand::deepprof::kAnomFrameDrop,
+            rec.topGuestPc, static_cast<uint64_t>(totalFrametimeMs * 100.0f), rec.bottleneckReason);
+    }
+
     const uint32_t head = g_perfSpikeHead.load(std::memory_order_relaxed);
     g_perfSpikeRing[head % K_PERF_SPIKE_RING_SIZE] = rec;
     g_perfSpikeHead.store(head + 1, std::memory_order_release);
@@ -1656,6 +1719,9 @@ void godhand_perf_log_note(const char *note) {
 #endif
     g_sessionSpikeLog += line;
     appendSpikeLineToDisk(line.c_str());
+    if (godhand::deepprof::active()) {
+        godhand::deepprof::recordAnomaly(godhand::deepprof::kSevInfo, godhand::deepprof::kAnomNote, 0u, 0u, note);
+    }
 }
 
 } // extern "C"

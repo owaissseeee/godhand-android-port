@@ -6,6 +6,8 @@
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
+#include "GSDeepProfiler.h"
+#include <chrono>
 
 #include "Config.h"
 #include "ShaderCacheVersion.h"
@@ -769,7 +771,15 @@ VkShaderModule VKShaderCache::GetComputeShader(std::string_view shader_code)
 std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileAndAddShaderSPV(
 	const CacheIndexKey& key, std::string_view shader_code)
 {
+	const bool dpSpv = pcsx2gs::prof::active();
+	const auto dpT0 = dpSpv ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	std::optional<SPIRVCodeVector> spv = CompileShaderToSPV(key.shader_type, shader_code, GSConfig.UseDebugDevice);
+	if (dpSpv)
+	{
+		const uint64_t ns = static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpT0).count());
+		pcsx2gs::prof::recordVkShaderCompile(static_cast<uint32_t>(key.shader_type), key.source_hash_low, ns, !spv.has_value());
+	}
 	if (!spv.has_value())
 		return {};
 
