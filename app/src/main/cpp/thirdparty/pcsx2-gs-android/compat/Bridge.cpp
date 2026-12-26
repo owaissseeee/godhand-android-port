@@ -441,6 +441,28 @@ gs_open_success:
     std::string g_pendingTexDir;
     std::atomic<bool> g_pendingTexDirChanged{false};
 
+    // Dirty-checked 30 FPS idle-VBlank skip state (Android only; opt-out via PS2X_SKIP_IDLE_VBLANK=0)
+    std::atomic<int32_t> g_bridgeActiveFps60{0};
+    std::atomic<int32_t> g_lastVsyncSkipped{0};
+    std::atomic<bool> g_hasLastPresent{false};
+    std::atomic<uint64_t> g_idleSkipCount{0};
+    std::atomic<uint64_t> g_idleSkipMissRegs{0};
+    std::atomic<uint64_t> g_idleSkipMissWork{0};
+    std::atomic<uint64_t> g_idleSkipMissPrev{0};
+    std::atomic<uint64_t> g_idleSkipMissFps60{0};
+    bool g_skippedPrevVblank = false;
+    Pcsx2GsPrivRegs g_lastPresentRegs{};
+    double g_lastPresentDrawCalls = -1.0;
+    double g_lastPresentTexUploads = -1.0;
+    double g_lastPresentTexCopies = -1.0;
+
+    inline void InvalidateIdleSkipState() noexcept
+    {
+        g_hasLastPresent.store(false, std::memory_order_release);
+        g_skippedPrevVblank = false;
+        g_lastVsyncSkipped.store(0, std::memory_order_relaxed);
+    }
+
     void Vsync(const Pcsx2GsPrivRegs *regs)
     {
         if (!g_open || !regs)
@@ -449,6 +471,7 @@ gs_open_success:
         const bool hasPendingGfx = (g_pendingGraphicsUpdate.exchange(0, std::memory_order_acq_rel) != 0);
         if (pendingUp >= 0 || hasPendingGfx)
         {
+            InvalidateIdleSkipState();
             if (hasPendingGfx)
             {
                 std::vector<std::pair<std::string, std::string>> batch;
@@ -485,27 +508,96 @@ gs_open_success:
         std::memcpy(g_regs + 0x1010, &regs->imr, 8);
         std::memcpy(g_regs + 0x1040, &regs->busdir, 8);
         std::memcpy(g_regs + 0x1080, &regs->siglblid, 8);
+        const bool texDirPending = g_pendingTexDirChanged.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+        static const bool s_skipIdleVblankEnabled = [] {
+            const char *v = std::getenv("PS2X_SKIP_IDLE_VBLANK");
+            return !(v && v[0] == '0');
+        }();
+        const double curDrawCalls = g_perfmon.GetCounter(GSPerfMon::DrawCalls);
+        const double curTexUploads = g_perfmon.GetCounter(GSPerfMon::TextureUploads);
+        const double curTexCopies = g_perfmon.GetCounter(GSPerfMon::TextureCopies);
+        const bool hasLast = g_hasLastPresent.load(std::memory_order_acquire);
+        const bool isFps60 = (g_bridgeActiveFps60.load(std::memory_order_relaxed) != 0);
+        const bool regsMatch =
+            hasLast &&
+            (std::memcmp(regs->regset1, g_lastPresentRegs.regset1, sizeof(regs->regset1)) == 0) &&
+            (regs->csr & ~0x2000ull) == (g_lastPresentRegs.csr & ~0x2000ull);
+        const bool noNewWork =
+            (curDrawCalls == g_lastPresentDrawCalls) &&
+            (curTexUploads == g_lastPresentTexUploads) &&
+            (curTexCopies == g_lastPresentTexCopies);
+        if (s_skipIdleVblankEnabled &&
+            !isFps60 &&
+            !g_skippedPrevVblank &&
+            hasLast &&
+            !texDirPending &&
+            !pcsx2gs::g_frameCheck &&
+            regsMatch &&
+            noNewWork)
+        {
+            g_skippedPrevVblank = true;
+            g_lastVsyncSkipped.store(1, std::memory_order_relaxed);
+            g_idleSkipCount.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+        if (s_skipIdleVblankEnabled && hasLast)
+        {
+            if (isFps60)
+                g_idleSkipMissFps60.fetch_add(1u, std::memory_order_relaxed);
+            else if (g_skippedPrevVblank)
+                g_idleSkipMissPrev.fetch_add(1u, std::memory_order_relaxed);
+            else if (!regsMatch)
+                g_idleSkipMissRegs.fetch_add(1u, std::memory_order_relaxed);
+            else if (!noNewWork)
+                g_idleSkipMissWork.fetch_add(1u, std::memory_order_relaxed);
+        }
+        g_skippedPrevVblank = false;
+        g_lastVsyncSkipped.store(0, std::memory_order_relaxed);
+        g_lastPresentRegs = *regs;
+#endif
         pcsx2gs::frame::GsVSync();
         GSvsync((regs->csr & 0x2000u) ? 0u : 1u, true);
+#if defined(__ANDROID__)
+        // Capture perfmon counters AFTER GSvsync so host presentation draws (merge/CAS/FXAA/present)
+        // are included in the baseline and do not defeat idle-VBlank detection on the next field.
+        g_lastPresentDrawCalls = g_perfmon.GetCounter(GSPerfMon::DrawCalls);
+        g_lastPresentTexUploads = g_perfmon.GetCounter(GSPerfMon::TextureUploads);
+        g_lastPresentTexCopies = g_perfmon.GetCounter(GSPerfMon::TextureCopies);
+        g_hasLastPresent.store(true, std::memory_order_release);
+#endif
         static bool s_dpGpuTimingOn = false;
+        static bool s_dpPerfPrevValid = false;
+        static double s_dpPrevPerf[GSPerfMon::CounterLast] = {};
         if (pcsx2gs::prof::active())
         {
             if (g_gs_device && !s_dpGpuTimingOn)
             {
                 s_dpGpuTimingOn = g_gs_device->SetGPUTimingEnabled(true);
             }
+            auto perfDelta = [&](GSPerfMon::counter_t c) -> double {
+                const double cur = g_perfmon.GetCounter(c);
+                const double prev = s_dpPrevPerf[c];
+                s_dpPrevPerf[c] = cur;
+                if (!s_dpPerfPrevValid || cur < prev)
+                    return 0.0;
+                return cur - prev;
+            };
+            const double dDrawCalls = perfDelta(GSPerfMon::DrawCalls);
+            const double dPrims = perfDelta(GSPerfMon::Prim);
+            const double dDraw = perfDelta(GSPerfMon::Draw);
+            const double dRenderPasses = perfDelta(GSPerfMon::RenderPasses);
+            const double dBarriers = perfDelta(GSPerfMon::Barriers);
+            const double dReadbacks = perfDelta(GSPerfMon::Readbacks);
+            const double dTexCopies = perfDelta(GSPerfMon::TextureCopies);
+            const double dTexUploads = perfDelta(GSPerfMon::TextureUploads);
+            const double dSwizzle = perfDelta(GSPerfMon::Swizzle);
+            const double dUnswizzle = perfDelta(GSPerfMon::Unswizzle);
+            const double dSyncPoint = perfDelta(GSPerfMon::SyncPoint);
+            s_dpPerfPrevValid = true;
             pcsx2gs::prof::recordPerfMonFrame(
-                g_perfmon.GetCounter(GSPerfMon::DrawCalls),
-                g_perfmon.GetCounter(GSPerfMon::Prim),
-                g_perfmon.GetCounter(GSPerfMon::Draw),
-                g_perfmon.GetCounter(GSPerfMon::RenderPasses),
-                g_perfmon.GetCounter(GSPerfMon::Barriers),
-                g_perfmon.GetCounter(GSPerfMon::Readbacks),
-                g_perfmon.GetCounter(GSPerfMon::TextureCopies),
-                g_perfmon.GetCounter(GSPerfMon::TextureUploads),
-                g_perfmon.GetCounter(GSPerfMon::Swizzle),
-                g_perfmon.GetCounter(GSPerfMon::Unswizzle),
-                g_perfmon.GetCounter(GSPerfMon::SyncPoint));
+                dDrawCalls, dPrims, dDraw, dRenderPasses, dBarriers, dReadbacks,
+                dTexCopies, dTexUploads, dSwizzle, dUnswizzle, dSyncPoint);
             static uint32_t s_dpMemTick = 0;
             if ((++s_dpMemTick & 15u) == 0u)
             {
@@ -539,6 +631,11 @@ gs_open_success:
         {
             g_gs_device->SetGPUTimingEnabled(false);
             s_dpGpuTimingOn = false;
+            s_dpPerfPrevValid = false;
+        }
+        else
+        {
+            s_dpPerfPrevValid = false;
         }
         WritePresentStats();
 
@@ -571,6 +668,7 @@ gs_open_success:
 
     void Reset()
     {
+        InvalidateIdleSkipState();
         if (g_open)
             GSreset(false);
     }
@@ -587,6 +685,7 @@ gs_open_success:
     }
     void Resize(uint32_t width, uint32_t height)
     {
+        InvalidateIdleSkipState();
         if (!g_open || width == 0u || height == 0u)
             return;
         g_window.surface_width = width;
@@ -597,12 +696,22 @@ gs_open_success:
 
     void SetScale(float scale)
     {
+        InvalidateIdleSkipState();
         if (!g_open)
             return;
         g_userScale = std::max(0.25f, scale);
         g_baselineOptions.UpscaleMultiplier = g_userScale;
         Pcsx2Config::GSOptions options = GSConfig;
         options.UpscaleMultiplier = g_userScale;
+#if defined(__ANDROID__)
+        options.InterlaceMode = GSInterlaceMode::Off;
+        if (g_userScale >= 3.0f && options.FXAA && options.CASMode != GSCASMode::Disabled)
+        {
+            __android_log_print(ANDROID_LOG_WARN, "pcsx2-gs",
+                "SetScale(%.2fx): both FXAA and CAS are enabled (two extra fullscreen post-FX passes per frame)",
+                g_userScale);
+        }
+#endif
         EmuConfig.GS = options;
         GSUpdateConfig(options);
     }
@@ -610,6 +719,7 @@ gs_open_success:
     // As GSState::Defrost: a hardware reset (the HW renderer empties its texture cache and targets), then the memory.
     void LoadVram(const uint8_t *data, uint32_t size)
     {
+        InvalidateIdleSkipState();
         if (!g_open || !data || !g_gs_renderer)
             return;
         g_gs_renderer->Reset(true);
@@ -685,6 +795,7 @@ gs_open_success:
 
     void UpdateWindow(void *hwnd, uint32_t width, uint32_t height)
     {
+        InvalidateIdleSkipState();
         if (!g_open || !hwnd)
             return;
 #if defined(__ANDROID__)
@@ -721,7 +832,30 @@ extern "C" PCSX2GS_EXPORT const Pcsx2GsApi *pcsx2gs_get_api(uint32_t version)
 // it to follow the game's own 4:3 / 16:9 option. Exported on its own so that the API table above stays the same.
 extern "C" PCSX2GS_EXPORT void pcsx2gs_set_aspect(uint32_t mode)
 {
+    InvalidateIdleSkipState();
     EmuConfig.CurrentAspectRatio = mode == 2u ? AspectRatioType::Stretch : mode == 1u ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
+}
+
+extern "C" PCSX2GS_EXPORT void pcsx2gs_set_active_fps60(int32_t active)
+{
+    const int32_t val = active ? 1 : 0;
+    if (g_bridgeActiveFps60.exchange(val, std::memory_order_relaxed) != val)
+        InvalidateIdleSkipState();
+}
+
+extern "C" PCSX2GS_EXPORT int32_t pcsx2gs_last_vsync_skipped(void)
+{
+    return g_lastVsyncSkipped.load(std::memory_order_relaxed);
+}
+
+extern "C" PCSX2GS_EXPORT void pcsx2gs_get_idle_skip_stats(
+    uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60)
+{
+    if (skipped) *skipped = g_idleSkipCount.load(std::memory_order_relaxed);
+    if (missRegs) *missRegs = g_idleSkipMissRegs.load(std::memory_order_relaxed);
+    if (missWork) *missWork = g_idleSkipMissWork.load(std::memory_order_relaxed);
+    if (missPrev) *missPrev = g_idleSkipMissPrev.load(std::memory_order_relaxed);
+    if (missFps60) *missFps60 = g_idleSkipMissFps60.load(std::memory_order_relaxed);
 }
 
 extern "C" PCSX2GS_EXPORT void pcsx2gs_set_texture_folder(const char *dir)
@@ -754,6 +888,7 @@ extern "C" PCSX2GS_EXPORT void pcsx2gs_update_window(void *hwnd, uint32_t width,
 namespace
 {
     std::atomic<int32_t> g_frameskipMode{0};
+    std::atomic<int32_t> g_skipPresentOnce{0};
 }
 
 extern "C" PCSX2GS_EXPORT void pcsx2gs_set_frameskip(int32_t mode)
@@ -764,6 +899,16 @@ extern "C" PCSX2GS_EXPORT void pcsx2gs_set_frameskip(int32_t mode)
 extern "C" PCSX2GS_EXPORT int32_t pcsx2gs_get_frameskip(void)
 {
     return g_frameskipMode.load(std::memory_order_relaxed);
+}
+
+extern "C" PCSX2GS_EXPORT void pcsx2gs_set_skip_present(int32_t skip)
+{
+    g_skipPresentOnce.store(skip ? 1 : 0, std::memory_order_release);
+}
+
+extern "C" PCSX2GS_EXPORT int32_t pcsx2gs_consume_skip_present(void)
+{
+    return g_skipPresentOnce.exchange(0, std::memory_order_acq_rel);
 }
 
 extern "C" PCSX2GS_EXPORT void pcsx2gs_set_ultra_potato(int32_t enabled)

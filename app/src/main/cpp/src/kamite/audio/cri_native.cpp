@@ -21,6 +21,9 @@
 #include <string>
 #include <vector>
 
+extern "C" int godhand_deep_prof_is_active();
+extern "C" void godhand_deep_prof_log_note(const char *line);
+
 namespace kamite::audio::cri_native
 {
     namespace
@@ -934,6 +937,16 @@ namespace kamite::audio::cri_native
                 if (!native)
                 {
                     ++g_rpcPassed;
+                    static uint32_t s_rpcLogsLeft = 64u;
+                    if (s_rpcLogsLeft != 0u && godhand_deep_prof_is_active() != 0)
+                    {
+                        --s_rpcLogsLeft;
+                        char nbuf[160];
+                        std::snprintf(nbuf, sizeof(nbuf), "[cri-diag] RPC passthrough fno=0x%x cycle=%llu",
+                                      call.gpr[4], static_cast<unsigned long long>(call.cycle));
+                        std::fprintf(stderr, "%s\n", nbuf);
+                        godhand_deep_prof_log_note(nbuf);
+                    }
                     return NativeResult::RunOriginal;
                 }
             }
@@ -1229,8 +1242,10 @@ namespace kamite::audio::cri_native
     {
         // step 1a (the RCV pass + the mixer): KAMITE_NATIVE_AUDIO; unset = live (K's shadow run of aa3bcad: 232,698 calls,
         // 0 declined; his Twice of 0cdf245: 0 declined, ram =)
-        std::string text, tickText;
+        std::string text, criText, tickText;
         const Mode audio = parseMode("KAMITE_NATIVE_AUDIO", Mode::Live, text);
+        // Optional per-subsystem override so audio HLE can be disabled without turning off pad_native.
+        const Mode criAudio = parseMode("KAMITE_NATIVE_AUDIO_CRI", audio, criText);
         // step 1b part 1 (the main tick): KAMITE_NATIVE_AUDIO_TICK; unset = live (K's shadow run of 7d7bccd: 75,163 calls,
         // 75,163 matched, 0 declined; his Twice of 85e1e11: runs equal; his go for play, Dec 10)
         const Mode tick = parseMode("KAMITE_NATIVE_AUDIO_TICK", Mode::Live, tickText);
@@ -1239,19 +1254,26 @@ namespace kamite::audio::cri_native
         // moved nowhere); off with the RCV pass + mixer off (its callback is their code)
         std::string psmoutText;
         Mode psmout = parseMode("KAMITE_NATIVE_AUDIO_PSMOUT", Mode::Live, psmoutText);
-        if (audio == Mode::Off)
+        if (criAudio == Mode::Off)
             psmout = Mode::Off;
         // step 1b part 3 (the RPC server f_0720 and its memory-only handlers): KAMITE_NATIVE_AUDIO_RPC; unset = live (K's go,
         // Dec 11, after his shadow run of e75b7c9 (3,252 calls, all matched) and his Twice of 7778310)
         std::string rpcText;
         const Mode rpc = parseMode("KAMITE_NATIVE_AUDIO_RPC", Mode::Live, rpcText);
         (void)replaying;
-        g_sites[kSiteRcv].mode = g_sites[kSiteMixer].mode = audio;
+        g_sites[kSiteRcv].mode = g_sites[kSiteMixer].mode = criAudio;
         g_sites[kSiteTick].mode = tick;
         g_sites[kSitePsmout].mode = psmout;
         g_sites[kSiteRpc].mode = rpc;
-        if (!text.empty() && audio == Mode::Off)
-            std::fprintf(stderr, "[native-audio] RCV pass + mixer off (KAMITE_NATIVE_AUDIO=%s)\n", text.c_str());
+        {
+            char nbuf[256];
+            std::snprintf(nbuf, sizeof(nbuf),
+                          "[native-audio] cri=%s tick=%s psmout=%s rpc=%s (master=%s cri_ov=%s)",
+                          modeName(criAudio), modeName(tick), modeName(psmout), modeName(rpc),
+                          text.empty() ? "unset" : text.c_str(), criText.empty() ? "unset" : criText.c_str());
+            std::fprintf(stderr, "%s\n", nbuf);
+            godhand_deep_prof_log_note(nbuf);
+        }
         if (!anyOn())
             return;
         iop_report::setOutput(output, header);
@@ -1284,10 +1306,11 @@ namespace kamite::audio::cri_native
         if (rpc != Mode::Off)
             module.entries.push_back({kRpcServer, &rpcEntry, rpc == Mode::Shadow ? &rpcReturn : nullptr, "cri RPC server"});
         ps2x::iop::registerNativeModule(std::move(module));
-        std::fprintf(stderr, "[native-audio] CRI's RCV pass + mixer: %s (KAMITE_NATIVE_AUDIO=%s); main tick: %s "
+        std::fprintf(stderr, "[native-audio] CRI's RCV pass + mixer: %s (KAMITE_NATIVE_AUDIO=%s cri=%s); main tick: %s "
                              "(KAMITE_NATIVE_AUDIO_TICK=%s); PSMOUT period: %s (KAMITE_NATIVE_AUDIO_PSMOUT=%s); RPC server: %s "
                              "(KAMITE_NATIVE_AUDIO_RPC=%s)\n",
-                     modeName(audio), text.empty() ? "unset" : text.c_str(), modeName(tick),
+                     modeName(criAudio), text.empty() ? "unset" : text.c_str(),
+                     criText.empty() ? "unset" : criText.c_str(), modeName(tick),
                      tickText.empty() ? "unset" : tickText.c_str(), modeName(psmout),
                      psmoutText.empty() ? "unset" : psmoutText.c_str(), modeName(rpc), rpcText.empty() ? "unset" : rpcText.c_str());
     }

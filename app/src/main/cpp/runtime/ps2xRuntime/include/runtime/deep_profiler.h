@@ -98,6 +98,9 @@ namespace godhand::deepprof
         uint32_t rssMb = 0;
         uint32_t topGuestPc = 0;
         uint32_t anomalyFlags = 0;
+        float cdvdReadMs = 0.0f;
+        float mcOpMs = 0.0f;
+        float iopJoinWaitMs = 0.0f;
     };
 
     struct LiveSummary
@@ -167,6 +170,9 @@ namespace godhand::deepprof
     void recordIopModule(const char *name, bool hle);
     void recordIopMissingImport(const char *modName, uint32_t nid);
     void recordIopStepBatch(uint64_t steps, uint64_t ns);
+    void recordIopJoinWait(uint64_t ns);
+    void recordCdvdRead(uint64_t ns, uint64_t bytes);
+    void recordMcOp(uint32_t op, uint64_t ns);
     void recordAudioCallback(uint32_t frames, uint32_t fillPct, float rateRatio, uint64_t cbNs, bool underrun, bool overrun);
 
     // Game-specific hook counters

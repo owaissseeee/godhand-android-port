@@ -33,6 +33,7 @@
 #include <mutex>
 
 extern "C" int32_t pcsx2gs_get_frameskip(void);
+extern "C" int32_t pcsx2gs_consume_skip_present(void);
 
 static void DumpGSPrivRegs(const GSPrivRegSet& r, const std::string& filename);
 
@@ -657,6 +658,10 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	}
 
 	const int fs_mode = pcsx2gs_get_frameskip();
+	if (!skip_frame && pcsx2gs_consume_skip_present() != 0 && !GSCapture::IsCapturingVideo())
+	{
+		skip_frame = true;
+	}
 	if (fs_mode > 0 && !GSCapture::IsCapturingVideo())
 	{
 		static uint32_t s_fs_counter = 0;

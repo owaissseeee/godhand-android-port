@@ -268,8 +268,14 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileShaderToSPV(
 	if (debug)
 		dyn_shaderc::shaderc_compile_options_set_generate_debug_info(options);
 #endif
+#if defined(__ANDROID__)
+	// On Android, skip shaderc's expensive SPIR-V optimizer passes (48-252 ms synchronous stalls on GSThread);
+	// the Vulkan driver backend compiler (Mali/Adreno/PowerVR) optimizes final GPU ISA during pipeline creation.
+	dyn_shaderc::shaderc_compile_options_set_optimization_level(options, shaderc_optimization_level_zero);
+#else
 	dyn_shaderc::shaderc_compile_options_set_optimization_level(
 		options, debug ? shaderc_optimization_level_zero : shaderc_optimization_level_performance);
+#endif
 
 	const shaderc_compilation_result_t result = dyn_shaderc::shaderc_compile_into_spv(
 		dyn_shaderc::s_compiler, source.data(), source.length(), static_cast<shaderc_shader_kind>(stage), "source",
@@ -354,6 +360,12 @@ void VKShaderCache::Open()
 	{
 		CreateNewPipelineCache();
 	}
+
+#if defined(__ANDROID__)
+	// Initialize shaderc eagerly during startup so the first shader cache miss does not stall
+	// GSThread for ~220 ms inside shaderc_compiler_initialize().
+	dyn_shaderc_open_locked();
+#endif
 }
 
 VkPipelineCache VKShaderCache::GetPipelineCache(bool set_dirty /*= true*/)
@@ -806,6 +818,8 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileAndAddShader
 		return spv;
 	}
 
+	std::fflush(m_blob_file);
+	std::fflush(m_index_file);
 	m_index.emplace(key, data);
 	return spv;
 }

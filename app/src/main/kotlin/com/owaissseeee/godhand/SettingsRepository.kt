@@ -223,7 +223,8 @@ class SettingsRepository(context: Context) {
     var casModeIdx: Int
         get() {
             if (!prefs.contains("cas_mode_idx")) {
-                val def = 1 // 1: Sharpen Only (Default ON)
+                val tier = if (isCortexA53OrPotato) 1 else deviceTier
+                val def = if (tier <= 1) 0 else 1 // 0: Off on Potato/Low-End, 1: Sharpen Only on Mid-Range+
                 putInt("cas_mode_idx", def)
                 return def
             }
@@ -387,6 +388,11 @@ class SettingsRepository(context: Context) {
     var devMaxQueuedGifKb: Int
         get() = getSafeInt("dev_max_queued_gif_kb", 6144).coerceIn(512, 32768)
         set(value) = putInt("dev_max_queued_gif_kb", value.coerceIn(512, 32768))
+
+    // Temporary A/B toggle for cutscene voice diagnostics (false = native audio HLE enabled, true = disabled on relaunch)
+    var devDisableNativeAudioHle: Boolean
+        get() = prefs.getBoolean("dev_disable_native_audio_hle", false)
+        set(value) = putBoolean("dev_disable_native_audio_hle", value)
 
     // --- Deep Profiler (Default OFF — zero overhead when disabled) ---
     var deepProfilerEnabled: Boolean

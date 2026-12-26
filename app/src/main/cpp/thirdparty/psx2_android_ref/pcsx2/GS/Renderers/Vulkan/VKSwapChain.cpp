@@ -11,10 +11,15 @@
 #include "common/Console.h"
 #include "common/Timer.h"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+extern "C" __attribute__((weak)) void godhand_deep_prof_log_note(const char* line);
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 
 #if defined(VK_USE_PLATFORM_XLIB_KHR)
 #include <X11/Xlib.h>
@@ -40,6 +45,12 @@ namespace
 	// both event sources visible in the overlay without a 4-counter schema.
 	std::atomic<u64> s_suboptimal_count{0};
 	std::atomic<u64> s_out_of_date_count{0};
+#if defined(__ANDROID__)
+	std::atomic<int32_t> s_pending_transform_log{0};
+	int s_log_opt = 0;
+	unsigned s_log_cur_t = 0, s_log_sup_t = 0, s_log_chosen_t = 0;
+	u32 s_log_cur_w = 0, s_log_cur_h = 0, s_log_win_w = 0, s_log_win_h = 0, s_log_fin_w = 0, s_log_fin_h = 0;
+#endif
 
 	void UpdateMax(std::atomic<u64>& dst, u64 sample)
 	{
@@ -445,6 +456,20 @@ void VKSwapChain::NoteAcquire(double ms, VkResult res)
 
 void VKSwapChain::NotePresent(double ms, VkResult res)
 {
+#if defined(__ANDROID__)
+	if (s_pending_transform_log.load(std::memory_order_relaxed) > 0 &&
+		s_pending_transform_log.fetch_sub(1, std::memory_order_relaxed) == 1)
+	{
+		char nbuf[256];
+		std::snprintf(nbuf, sizeof(nbuf),
+			"Vulkan: preTransform opt=%d cur=%u sup=0x%X chosen=%u curExtent=%ux%u win=%ux%u final=%ux%u",
+			s_log_opt, s_log_cur_t, s_log_sup_t, s_log_chosen_t,
+			s_log_cur_w, s_log_cur_h, s_log_win_w, s_log_win_h, s_log_fin_w, s_log_fin_h);
+		__android_log_print(ANDROID_LOG_INFO, "GodHandVK", "%s", nbuf);
+		if (godhand_deep_prof_log_note)
+			godhand_deep_prof_log_note(nbuf);
+	}
+#endif
 	if (!s_stats_enabled.load(std::memory_order_relaxed))
 		return;
 	const u64 ns = static_cast<u64>(ms * 1'000'000.0);
@@ -639,10 +664,59 @@ bool VKSwapChain::CreateSwapChain()
 			wsi_name);
 	}
 
-	// Prefer identity transform if possible
+	// Default to IDENTITY on Android so compositor orientation and aspect stay upright on all devices.
+	// Set PS2X_VK_PRETRANSFORM=1 to opt in to pre-rotation testing.
 	VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#if defined(__ANDROID__)
+	static const bool s_usePreTransform = [] {
+		const char* v = std::getenv("PS2X_VK_PRETRANSFORM");
+		return (v && v[0] == '1');
+	}();
+	if (s_usePreTransform && (surface_capabilities.supportedTransforms & surface_capabilities.currentTransform))
+	{
+		transform = surface_capabilities.currentTransform;
+		if (transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+			transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)
+		{
+			// Swap image extent to match the unrotated physical panel when currentExtent reports logical size.
+			const bool extentLandscape = (size.width > size.height);
+			const bool windowLandscape = (m_window_info.surface_width > m_window_info.surface_height);
+			if (extentLandscape == windowLandscape && size.width != size.height)
+			{
+				std::swap(size.width, size.height);
+				size.width = std::clamp(size.width, surface_capabilities.minImageExtent.width, surface_capabilities.maxImageExtent.width);
+				size.height = std::clamp(size.height, surface_capabilities.minImageExtent.height, surface_capabilities.maxImageExtent.height);
+			}
+		}
+	}
+	else if (!(surface_capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
+	{
+		transform = surface_capabilities.currentTransform;
+	}
+	s_log_opt = s_usePreTransform ? 1 : 0;
+	s_log_cur_t = static_cast<unsigned>(surface_capabilities.currentTransform);
+	s_log_sup_t = static_cast<unsigned>(surface_capabilities.supportedTransforms);
+	s_log_chosen_t = static_cast<unsigned>(transform);
+	s_log_cur_w = surface_capabilities.currentExtent.width;
+	s_log_cur_h = surface_capabilities.currentExtent.height;
+	s_log_win_w = m_window_info.surface_width;
+	s_log_win_h = m_window_info.surface_height;
+	s_log_fin_w = size.width;
+	s_log_fin_h = size.height;
+	s_pending_transform_log.store(12, std::memory_order_relaxed);
+	static bool s_loggedTransform = false;
+	if (!s_loggedTransform)
+	{
+		s_loggedTransform = true;
+		Console.WriteLnFmt(
+			"Vulkan: preTransform opt={} cur={} sup=0x{:X} chosen={} curExtent={}x{} win={}x{} final={}x{}",
+			s_log_opt, s_log_cur_t, s_log_sup_t, s_log_chosen_t, s_log_cur_w, s_log_cur_h, s_log_win_w, s_log_win_h, s_log_fin_w, s_log_fin_h);
+	}
+#else
 	if (!(surface_capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
 		transform = surface_capabilities.currentTransform;
+#endif
+	m_transform = transform;
 
 	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	if (!(surface_capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))

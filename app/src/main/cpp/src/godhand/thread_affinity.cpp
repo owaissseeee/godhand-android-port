@@ -351,7 +351,7 @@ static void applyAffinity(ThreadRole role, const char* name, int requestedNice) 
                 targetNice = (role == ThreadRole::EE_MAIN) ? -20 :
                              (role == ThreadRole::VU1_WORKER) ? -20 :
                              (role == ThreadRole::GS_RENDERER) ? -19 :
-                             (role == ThreadRole::GIF_WORKER) ? -16 : -14;
+                             (role == ThreadRole::IOP_WORKER) ? -14 : -16;
                 break;
             case ThreadRole::AUDIO_SPU2:
             case ThreadRole::HOST_PUMP:

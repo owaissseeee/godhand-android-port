@@ -69,9 +69,28 @@ class MainActivity : ComponentActivity() {
 
     private val importSaveLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val (ok, message) = SaveManager.importSaveFromZip(this, uri)
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            activeSettingsDialog?.refreshActiveTab()
+            Toast.makeText(this, "Importing save data...", Toast.LENGTH_SHORT).show()
+            Thread {
+                val (_, message) = SaveManager.importSaveFromZip(this, uri)
+                runOnUiThread {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    activeSettingsDialog?.refreshActiveTab()
+                }
+            }.start()
+        }
+    }
+
+    private val importQuickSaveLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val slot = settings.activeSaveStateSlot
+            Toast.makeText(this, "Importing quick save state...", Toast.LENGTH_SHORT).show()
+            Thread {
+                val (_, message) = SaveManager.importQuickSavesFromUri(this, uri, slot)
+                runOnUiThread {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    activeSettingsDialog?.refreshActiveTab()
+                }
+            }.start()
         }
     }
 
@@ -557,6 +576,9 @@ class MainActivity : ComponentActivity() {
                 isMidGame = false,
                 onImportSaveRequested = {
                     importSaveLauncher.launch(arrayOf("*/*"))
+                },
+                onImportQuickSaveRequested = {
+                    importQuickSaveLauncher.launch(arrayOf("*/*"))
                 },
                 onPickTextureFolderRequested = {
                     textureFolderPickerLauncher.launch(null)

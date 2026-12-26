@@ -14,7 +14,8 @@ namespace pcsx2gs::prof
         kPhaseTexUpload = 4,
         kPhaseReadback = 5,
         kPhasePostFx = 6,
-        kPhaseCount = 7,
+        kPhaseAcquireNextImage = 7,
+        kPhaseCount = 8,
     };
 
     enum RpBreakReason : uint8_t

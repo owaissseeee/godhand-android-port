@@ -41,9 +41,29 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private val importSaveLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri: android.net.Uri? ->
         if (uri != null) {
-            val (ok, message) = SaveManager.importSaveFromZip(this, uri)
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
-            inGameSettingsDialog?.refreshActiveTab()
+            android.widget.Toast.makeText(this, "Importing save data...", android.widget.Toast.LENGTH_SHORT).show()
+            Thread {
+                val (ok, message) = SaveManager.importSaveFromZip(this, uri)
+                val fullMsg = if (ok) "$message\nReturn to Title / Restart before loading." else message
+                runOnUiThread {
+                    android.widget.Toast.makeText(this, fullMsg, android.widget.Toast.LENGTH_LONG).show()
+                    inGameSettingsDialog?.refreshActiveTab()
+                }
+            }.start()
+        }
+    }
+
+    private val importQuickSaveLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri: android.net.Uri? ->
+        if (uri != null) {
+            val slot = settings.activeSaveStateSlot
+            android.widget.Toast.makeText(this, "Importing quick save state...", android.widget.Toast.LENGTH_SHORT).show()
+            Thread {
+                val (_, message) = SaveManager.importQuickSavesFromUri(this, uri, slot)
+                runOnUiThread {
+                    android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+                    inGameSettingsDialog?.refreshActiveTab()
+                }
+            }.start()
         }
     }
 
@@ -354,13 +374,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var lastAdpfReportTimeNanos = 0L
     private var adpfTargetNanos = 33_333_333L
     private var lastThermalPollNanos = 0L
+    private var lastThermalStatus = 0
+    private var lastThermalStatusPollNanos = 0L
     private var lastThermalStepNanos = 0L
     private var lastUserDesiredResIdx = -1
     private var activeThermalResIdx = -1
     private var wasThermalAutoEnabled = false
 
     private fun currentAdpfTargetNanos(): Long {
-        return if (settings.fpsIdx == 1) 16_666_666L else 33_333_333L
+        // Keep ADPF aligned with 60 Hz display cadence even in 30 FPS mode/cutscenes so the OS
+        // scheduler does not aggressively downclock big cores and miss the 2-VBlank (33.3 ms) deadline.
+        return 16_666_666L
     }
 
     private fun ensureAdpfSession() {
@@ -459,16 +483,26 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                     if (!isActivityPaused && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         ensureAdpfSession()
+                        if ((frameTimeNanos - lastThermalStatusPollNanos) >= 10_000_000_000L) {
+                            lastThermalStatusPollNanos = frameTimeNanos
+                            lastThermalStatus = try {
+                                getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0
+                            } catch (_: Throwable) { 0 }
+                        }
                         val duration = ((packedState ushr 37) and 0x3FFFFFFL) * 1000L
                         if (duration > 0L) {
-                            val reported = duration.coerceIn(1_000_000L, 100_000_000L)
+                            val clamped = if (lastThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                                duration.coerceIn(1_000_000L, 16_666_666L)
+                            } else {
+                                duration.coerceIn(1_000_000L, 100_000_000L)
+                            }
                             val elapsedNs = frameTimeNanos - lastAdpfReportTimeNanos
                             if (elapsedNs >= 250_000_000L ||
-                                (elapsedNs >= 100_000_000L && kotlin.math.abs(reported - lastReportedAdpfNanos) >= 2_000_000L)) {
-                                lastReportedAdpfNanos = reported
+                                (elapsedNs >= 50_000_000L && kotlin.math.abs(clamped - lastReportedAdpfNanos) >= 1_500_000L)) {
+                                lastReportedAdpfNanos = clamped
                                 lastAdpfReportTimeNanos = frameTimeNanos
                                 try {
-                                    adpfSession?.reportActualWorkDuration(reported)
+                                    adpfSession?.reportActualWorkDuration(clamped)
                                 } catch (_: Throwable) {}
                             }
                         }
@@ -707,6 +741,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 },
                 onImportSaveRequested = {
                     importSaveLauncher.launch(arrayOf("*/*"))
+                },
+                onImportQuickSaveRequested = {
+                    importQuickSaveLauncher.launch(arrayOf("*/*"))
                 },
                 onPickTextureFolderRequested = {
                     textureFolderPickerLauncher.launch(null)
@@ -1152,6 +1189,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         } catch (_: Throwable) {}
         NativeBridge.setRouletteTimerDouble(settings.rouletteTimerDouble)
         NativeBridge.setAsyncVifQueueLimits(settings.devMaxQueuedJobs, settings.devMaxQueuedGifKb * 1024)
+        NativeBridge.setDisableNativeAudioHle(settings.devDisableNativeAudioHle)
         if (settings.customTexturesEnabled && settings.customTexturePath.isNotBlank()) {
             NativeBridge.setCustomTextureDirectory(settings.customTexturePath)
         } else {

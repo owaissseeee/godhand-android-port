@@ -13,6 +13,8 @@
 #include <cmath>
 #include <numbers>
 
+extern "C" void godhand_deep_prof_log_note(const char *line);
+
 namespace kamite::audio
 {
     namespace
@@ -405,11 +407,22 @@ namespace kamite::audio
         reg(core * kCoreStride + kStatus) |= kStatusDmaReady;
     }
 
+    static std::atomic<uint32_t> s_diagAdmaStarted[2]{};
+    static std::atomic<uint32_t> s_diagAdmaAddr[2]{};
+    static std::atomic<uint64_t> s_diagAdmaPos[2]{};
+    static std::atomic<uint64_t> s_diagAdmaBytes[2]{};
+    static std::atomic<uint64_t> s_diagCycle{0u};
+
     void Spu2::admaStart(uint32_t core, uint32_t address, size_t bytes, uint64_t cycle)
     {
         advanceTo(cycle);
         Adma &adma = m_adma[core & 1u];
         ++g_statAdma;
+        s_diagAdmaStarted[core & 1u].store(1u, std::memory_order_relaxed);
+        s_diagAdmaAddr[core & 1u].store(address, std::memory_order_relaxed);
+        s_diagAdmaPos[core & 1u].store(0u, std::memory_order_relaxed);
+        s_diagAdmaBytes[core & 1u].store(static_cast<uint64_t>(bytes & ~static_cast<size_t>(0x3FFu)), std::memory_order_relaxed);
+        s_diagCycle.store(cycle, std::memory_order_relaxed);
         static uint32_t logLeft = []
         {
             const char *value = std::getenv("PS2X_SPU2_LOG");
@@ -454,7 +467,21 @@ namespace kamite::audio
                 // (docs/PROGRESS.md §92). PS2X_ADMA_HOLD=0 goes back to silence.
                 static const bool hold = [] { const char *v = std::getenv("PS2X_ADMA_HOLD"); return !(v && *v == '0'); }();
                 if (autoDma(core))
+                {
                     ++g_admaLateRun[core & 1u];
+                    static uint32_t s_stallLogsLeft = 16u;
+                    if (g_admaLateRun[core & 1u] == 9600u && s_stallLogsLeft != 0u)
+                    {
+                        --s_stallLogsLeft;
+                        char nbuf[224];
+                        std::snprintf(nbuf, sizeof(nbuf),
+                                      "[spu2-adma] core %u stalled >=200 ms without new transfer (started=%d adr=%06x pos=%zu/%zu) at t=%.3f s",
+                                      core, adma.started ? 1 : 0, adma.address, adma.position, adma.bytes,
+                                      static_cast<double>(m_cycle) / (768.0 * 48000.0));
+                        std::fprintf(stderr, "%s\n", nbuf);
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                }
                 if (hold && adma.started)
                     return {adma.left[255], adma.right[255]};
                 return {0, 0};
@@ -497,6 +524,9 @@ namespace kamite::audio
             }
             adma.position += 0x400u;
             adma.index = 0u;
+            s_diagAdmaPos[core & 1u].store(static_cast<uint64_t>(adma.position), std::memory_order_relaxed);
+            s_diagAdmaBytes[core & 1u].store(static_cast<uint64_t>(adma.bytes), std::memory_order_relaxed);
+            s_diagCycle.store(m_cycle, std::memory_order_relaxed);
             // This block starts playing and frees the other half of the SPU2's ADMA buffer: the hardware DMA moves the
             // next block of the transfer into it now, one block (256 samples) ahead of playing it.
             if (admaReadMode() == AdmaRead::Ahead && adma.position + 0x400u <= adma.bytes)
@@ -630,6 +660,8 @@ namespace kamite::audio
     {
         static uint32_t logsLeft = 60u;
         static uint32_t zeroRun[kCores] = {};
+        static uint32_t zeroRunAll[kCores] = {};
+        static uint32_t zeroAllLogsLeft = 16u;
         static bool loud[kCores] = {};
         static std::array<std::array<uint64_t, 64>, kCores> recent{};
         static uint32_t recentNext[kCores] = {};
@@ -644,10 +676,34 @@ namespace kamite::audio
         }
         if (peak == 0)
         {
+            ++zeroRunAll[core];
+            if (zeroRunAll[core] == 94u && zeroAllLogsLeft != 0u) // ~501 ms of consecutive zero blocks
+            {
+                --zeroAllLogsLeft;
+                const Adma &a = m_adma[core & 1u];
+                char nbuf[224];
+                std::snprintf(nbuf, sizeof(nbuf),
+                              "[spu2-adma] core %u sustained zero blocks >=%.1f ms (started=%d adr=%06x pos=%zu/%zu) at t=%.3f s",
+                              core, static_cast<double>(zeroRunAll[core]) * 256.0 / 48.0,
+                              a.started ? 1 : 0, a.address, a.position, a.bytes, seconds);
+                std::fprintf(stderr, "%s\n", nbuf);
+                godhand_deep_prof_log_note(nbuf);
+            }
             if (loud[core])
                 ++zeroRun[core];
             return;
         }
+        if (zeroRunAll[core] >= 94u && zeroAllLogsLeft != 0u)
+        {
+            --zeroAllLogsLeft;
+            char nbuf[224];
+            std::snprintf(nbuf, sizeof(nbuf),
+                          "[spu2-adma] core %u sustained zero blocks ended: %u blocks (%.1f ms) peak=%d at t=%.3f s",
+                          core, zeroRunAll[core], static_cast<double>(zeroRunAll[core]) * 256.0 / 48.0, peak, seconds);
+            std::fprintf(stderr, "%s\n", nbuf);
+            godhand_deep_prof_log_note(nbuf);
+        }
+        zeroRunAll[core] = 0u;
         if (zeroRun[core] != 0u && logsLeft != 0u)
         {
             --logsLeft;
@@ -1483,4 +1539,38 @@ namespace ps2x::iop
     {
         kamite::audio::g_reverbDisabled.store(disabled, std::memory_order_release);
     }
+}
+
+extern "C" void kamite_spu2_log_cutscene_snapshot(const char *reason)
+{
+    using kamite::audio::s_diagAdmaAddr;
+    using kamite::audio::s_diagAdmaBytes;
+    using kamite::audio::s_diagAdmaPos;
+    using kamite::audio::s_diagAdmaStarted;
+    using kamite::audio::s_diagCycle;
+    kamite::audio::Spu2 &s = kamite::audio::spu2();
+    const auto r = [&](uint32_t off) -> unsigned { return s.peek16(kamite::audio::Spu2::kBase + off); };
+    constexpr uint32_t s0 = 0x760u, s1 = 0x788u, stride = 0x400u;
+    const double t = static_cast<double>(s_diagCycle.load(std::memory_order_relaxed)) / (768.0 * 48000.0);
+    char nbuf[320];
+    std::snprintf(nbuf, sizeof(nbuf),
+                  "[spu2-cs] %s t=%.3f s ATTR=%04x/%04x MMIX=%04x/%04x MVOL=%04x,%04x/%04x,%04x "
+                  "EVOL=%04x,%04x/%04x,%04x AVOL1=%04x,%04x BVOL1=%04x,%04x ADMA=%u/%u "
+                  "a0=(st=%u adr=%06x pos=%llu/%llu) a1=(st=%u adr=%06x pos=%llu/%llu)",
+                  reason ? reason : "?", t,
+                  r(0x19Au), r(stride + 0x19Au), r(0x198u), r(stride + 0x198u),
+                  r(s0), r(s0 + 2u), r(s1), r(s1 + 2u),
+                  r(s0 + 4u), r(s0 + 6u), r(s1 + 4u), r(s1 + 6u),
+                  r(s1 + 8u), r(s1 + 10u), r(s1 + 12u), r(s1 + 14u),
+                  s.autoDma(0u) ? 1u : 0u, s.autoDma(1u) ? 1u : 0u,
+                  s_diagAdmaStarted[0].load(std::memory_order_relaxed),
+                  s_diagAdmaAddr[0].load(std::memory_order_relaxed),
+                  static_cast<unsigned long long>(s_diagAdmaPos[0].load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(s_diagAdmaBytes[0].load(std::memory_order_relaxed)),
+                  s_diagAdmaStarted[1].load(std::memory_order_relaxed),
+                  s_diagAdmaAddr[1].load(std::memory_order_relaxed),
+                  static_cast<unsigned long long>(s_diagAdmaPos[1].load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(s_diagAdmaBytes[1].load(std::memory_order_relaxed)));
+    std::fprintf(stderr, "%s\n", nbuf);
+    godhand_deep_prof_log_note(nbuf);
 }

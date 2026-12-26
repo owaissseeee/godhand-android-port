@@ -123,6 +123,65 @@ namespace kamite::native::libvu0
             fp.add(gpr32(ctx, 4) & ~0xFu, 64u);
         }
 
+        // ---- func_002A3930 (a0 = out vec4, a1 = in vec4): transform by vf4..vf7 (w from vf0.w) + vclipw.xyz ----
+        // Hot callee of frustum/culling checks (34M+ calls). Matches generated 0x2A3930..0x2A3960 bit-for-bit using
+        // vu_vec.h (NEON on ARM64, no FMA contraction).
+        constexpr uint32_t kTransformClipVec = 0x2A3930u;
+
+        template <class Env>
+        bool transformClipVec(Env &env, R5900Context *ctx)
+        {
+            uint32_t outOff = 0u, inOff = 0u;
+            const uint32_t a0 = gpr32(ctx, 4), a1 = gpr32(ctx, 5);
+            if (!plainRam(a0 & ~0xFu, 16u, outOff) || !plainRam(a1 & ~0xFu, 16u, inOff))
+                return false;
+            env.at(inOff, 16u);
+            env.at(outOff, 16u);
+            uint8_t *const ram = env.ram;
+            const Vec4 vf0 = load(&ctx->vu0_vf[0]);
+            const Vec4 vf4 = load(&ctx->vu0_vf[4]);
+            const Vec4 vf5 = load(&ctx->vu0_vf[5]);
+            const Vec4 vf6 = load(&ctx->vu0_vf[6]);
+            const Vec4 vf7 = load(&ctx->vu0_vf[7]);
+            const Vec4 vf8 = load(ram + inOff);
+            if (!finiteInputs(vf0) || !finiteInputs(vf4) || !finiteInputs(vf5) ||
+                !finiteInputs(vf6) || !finiteInputs(vf7) || !finiteInputs(vf8))
+                return false;
+            Vec4 acc = mul(vf4, splat<0>(vf8));
+            acc = add(acc, mul(vf5, splat<1>(vf8)));
+            acc = add(acc, mul(vf6, splat<2>(vf8)));
+            const Vec4 vf12 = add(acc, mul(vf7, splat<3>(vf0)));
+
+            const uint32_t wBits = laneBits<3>(vf12);
+            const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
+            const uint32_t xb = laneBits<0>(vf12);
+            const uint32_t yb = laneBits<1>(vf12);
+            const uint32_t zb = laneBits<2>(vf12);
+            uint32_t flags = 0u;
+            if (static_cast<int32_t>(xb) > limit) flags |= 1u;
+            if (static_cast<int32_t>(xb ^ 0x80000000u) > limit) flags |= 2u;
+            if (static_cast<int32_t>(yb) > limit) flags |= 4u;
+            if (static_cast<int32_t>(yb ^ 0x80000000u) > limit) flags |= 8u;
+            if (static_cast<int32_t>(zb) > limit) flags |= 16u;
+            if (static_cast<int32_t>(zb ^ 0x80000000u) > limit) flags |= 32u;
+            const uint32_t clipFlags = ((ctx->vu0_clip_flags << 6) | flags) & 0x00FFFFFFu;
+
+            store(ram + outOff, vf12);
+            ctx->vu0_clip_flags = clipFlags;
+            setVf(ctx, 8, vf8);
+            setVf(ctx, 12, vf12);
+            store(&ctx->vu0_acc, acc);
+            setGprS32(ctx, 2, clipFlags);
+            ctx->pc = gpr32(ctx, 31);
+            return true;
+        }
+
+        void transformClipVecFootprint(const R5900Context *ctx, Footprint &fp)
+        {
+            fp.add(gpr32(ctx, 5) & ~0xFu, 16u);
+            fp.add(gpr32(ctx, 4) & ~0xFu, 16u);
+        }
+
         // ---- sceVu0ApplyMatrix 0x30A2B0 (a0 = out vector, a1 = matrix, a2 = vector) --------------------------------
         constexpr uint32_t kApplyMatrix = 0x30A2B0u;
 
@@ -1657,6 +1716,8 @@ namespace kamite::native::libvu0
                                         &lengthSqNative<ShadowEnv>, nullptr});
         registerFunction(NativeFunction{"sceVu0SubVector", kSubVector, "libvu0", true, &subVectorNative<RealEnv>,
                                         &subVectorNative<ShadowEnv>, nullptr});
+        registerFunction(NativeFunction{"func_002A3930", kTransformClipVec, "libvu0", true, &transformClipVec<RealEnv>,
+                                        &transformClipVec<ShadowEnv>, &transformClipVecFootprint});
         registerFunction(NativeFunction{"sceVu0DivVector", kDivVector, "libvu0", true, &divVectorNative<RealEnv>,
                                         &divVectorNative<ShadowEnv>, nullptr});
     }

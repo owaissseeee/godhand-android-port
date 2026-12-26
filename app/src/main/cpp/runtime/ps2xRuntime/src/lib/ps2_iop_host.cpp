@@ -6,10 +6,13 @@
 #include "Kernel/Stubs/SIF.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_cd_image.h"
+#include "runtime/deep_profiler.h"
 #include "Kernel/Stubs/MemoryCard.h"
 #include "Kernel/Syscalls/Common.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -18,6 +21,7 @@
 
 #if !defined(_WIN32)
 #include <sys/types.h>
+#include <unistd.h>
 #endif
 
 PS2IopHostAdapter::CallScope::CallScope(PS2IopHostAdapter &owner, R5900Context *context, uint8_t *rdram)
@@ -410,6 +414,9 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
         return false;
     }
 
+    const bool dpOn = godhand::deepprof::active();
+    const auto dpStart = dpOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+
     std::lock_guard<std::mutex> lock(m_hostFileMutex);
     const auto it = m_hostFiles.find(handle);
     if (it != m_hostFiles.end() && it->second.cdImage)
@@ -421,6 +428,12 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
             return false;
         }
         bytesRead = count;
+        if (dpOn)
+        {
+            const uint64_t ns = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpStart).count());
+            godhand::deepprof::recordCdvdRead(ns, bytesRead);
+        }
         return true;
     }
     if (it == m_hostFiles.end() || !it->second.stream)
@@ -431,14 +444,9 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
 #if defined(_WIN32)
     if (offset > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
         _fseeki64(it->second.stream, static_cast<int64_t>(offset), SEEK_SET) != 0)
-#else
-    if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
-        fseeko(it->second.stream, static_cast<off_t>(offset), SEEK_SET) != 0)
-#endif
     {
         return false;
     }
-
     bytesRead = size == 0u
                     ? 0u
                     : std::fread(destination, 1u, size, it->second.stream);
@@ -447,9 +455,46 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
         std::clearerr(it->second.stream);
         return false;
     }
+#else
+    if (offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()))
+    {
+        return false;
+    }
+    const int fd = fileno(it->second.stream);
+    if (fd < 0)
+    {
+        return false;
+    }
+    // Use pread() to avoid mutating FILE* offset and thrashing stdio internal buffers on random seeks.
+    uint8_t *dst = static_cast<uint8_t *>(destination);
+    size_t total = 0u;
+    while (total < size)
+    {
+        const ssize_t n = ::pread(fd, dst + total, size - total, static_cast<off_t>(offset + total));
+        if (n > 0)
+        {
+            total += static_cast<size_t>(n);
+        }
+        else if (n == 0)
+        {
+            break;
+        }
+        else if (errno != EINTR)
+        {
+            return false;
+        }
+    }
+    bytesRead = total;
+#endif
     if (bytesRead != 0u && it->second.isDataAfs && PS2CdImage::instance().isUncensorEnabled())
     {
         PS2CdImage::instance().applyUncensorAfsOverlay(offset, destination, bytesRead, &it->second.hostPath);
+    }
+    if (dpOn)
+    {
+        const uint64_t ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpStart).count());
+        godhand::deepprof::recordCdvdRead(ns, bytesRead);
     }
     return true;
 }
@@ -539,9 +584,17 @@ int32_t PS2IopHostAdapter::memoryCard(const ps2x::iop::MemoryCardRequest &reques
     // EE n32 ABI: the fifth argument travels in $t0, matching the sceMc* stubs.
     setRegU32(&context, 8, request.arguments[4]);
 
+    const bool dpOn = godhand::deepprof::active();
+    const auto dpStart = dpOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     handler(m_activeRdram ? m_activeRdram : m_runtime.memory().getRDRAM(),
             &context,
             &m_runtime);
+    if (dpOn)
+    {
+        const uint64_t ns = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpStart).count());
+        godhand::deepprof::recordMcOp(static_cast<uint32_t>(request.operation), ns);
+    }
     return ps2_stubs::getMemoryCardDebugSnapshot().lastResult;
 }
 

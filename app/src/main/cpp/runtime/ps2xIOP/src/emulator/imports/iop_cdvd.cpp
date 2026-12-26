@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+extern "C" void godhand_deep_prof_log_note(const char *line);
+
 namespace ps2x::iop::detail
 {
     namespace
@@ -691,6 +693,7 @@ namespace ps2x::iop::detail
             std::array<uint8_t, kSectorSize> data{};
         };
         std::vector<SectorCacheEntry> sectorCache;
+        std::array<uint8_t, kReadAheadSectors * kSectorSize> readAheadBuffer{};
 
         bool readCachedSector(uint32_t lsn, uint8_t *destination)
         {
@@ -728,12 +731,12 @@ namespace ps2x::iop::detail
                         }
                     }
 
-                    std::vector<uint8_t> block(static_cast<size_t>(fetchCount) * kSectorSize);
+                    const size_t readBytes = static_cast<size_t>(fetchCount) * kSectorSize;
                     size_t bytesRead = 0u;
                     if (host.readHostFile(imageHandle,
                                          static_cast<uint64_t>(lsn) * kSectorSize,
-                                         block.data(),
-                                         block.size(),
+                                         readAheadBuffer.data(),
+                                         readBytes,
                                          bytesRead) &&
                         bytesRead >= kSectorSize)
                     {
@@ -743,7 +746,7 @@ namespace ps2x::iop::detail
                             const uint32_t curLsn = lsn + s;
                             const size_t curSlot = curLsn % kSectorCacheEntries;
                             sectorCache[curSlot].lsn = curLsn;
-                            std::memcpy(sectorCache[curSlot].data.data(), block.data() + static_cast<size_t>(s) * kSectorSize, kSectorSize);
+                            std::memcpy(sectorCache[curSlot].data.data(), readAheadBuffer.data() + static_cast<size_t>(s) * kSectorSize, kSectorSize);
                         }
                         std::memcpy(destination, sectorCache[slot].data.data(), kSectorSize);
                         return true;
@@ -809,6 +812,16 @@ namespace ps2x::iop::detail
 
             if (!read || !memory.writeRam(destination, bytes.data(), bytes.size()))
             {
+                static uint32_t s_failLogsLeft = 16u;
+                if (s_failLogsLeft != 0u)
+                {
+                    --s_failLogsLeft;
+                    char nbuf[160];
+                    std::snprintf(nbuf, sizeof(nbuf), "[iop-cd] read FAILED lsn=%u sectors=%u dst=0x%x img=%llu",
+                                  lsn, sectors, destination, static_cast<unsigned long long>(imageHandle));
+                    std::fprintf(stderr, "%s\n", nbuf);
+                    godhand_deep_prof_log_note(nbuf);
+                }
                 lastError = kCdvdErrorRead;
                 return false;
             }

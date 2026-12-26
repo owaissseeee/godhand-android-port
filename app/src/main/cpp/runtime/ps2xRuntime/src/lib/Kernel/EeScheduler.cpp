@@ -810,7 +810,8 @@ void EeScheduler::run()
                 const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 const int64_t hostWaitNs = static_cast<int64_t>(g_perfHostWaitNs.load(std::memory_order_relaxed));
                 const float elapsedCurFrameMs = (frameStartNs > 0 && nowNs > frameStartNs) ? std::max(0.0f, static_cast<float>(nowNs - frameStartNs - hostWaitNs) * 1e-6f) : 0.0f;
-                if (curVb >= 1u && curVb < reqVb && (elapsedCurFrameMs >= 27.5f || g_perfLastEeWorkMs.load(std::memory_order_relaxed) >= 27.5f))
+                const float realElapsedMs = (frameStartNs > 0 && nowNs > frameStartNs) ? static_cast<float>(nowNs - frameStartNs) * 1e-6f : 0.0f;
+                if (curVb >= 1u && curVb < reqVb && (elapsedCurFrameMs >= 27.5f || g_perfLastEeWorkMs.load(std::memory_order_relaxed) >= 27.5f || (reqVb == 2u && realElapsedMs >= 30.5f)))
                 {
                     *reinterpret_cast<uint32_t*>(m_rdram + 0x00753D80u) = reqVb;
                 }
@@ -922,7 +923,8 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
                 const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 const int64_t hostWaitNs = static_cast<int64_t>(g_perfHostWaitNs.load(std::memory_order_relaxed));
                 const float elapsedCurFrameMs = (frameStartNs > 0 && nowNs > frameStartNs) ? std::max(0.0f, static_cast<float>(nowNs - frameStartNs - hostWaitNs) * 1e-6f) : 0.0f;
-                if (curVb >= 1u && curVb < reqVb && (elapsedCurFrameMs >= 27.5f || g_perfLastEeWorkMs.load(std::memory_order_relaxed) >= 27.5f))
+                const float realElapsedMs = (frameStartNs > 0 && nowNs > frameStartNs) ? static_cast<float>(nowNs - frameStartNs) * 1e-6f : 0.0f;
+                if (curVb >= 1u && curVb < reqVb && (elapsedCurFrameMs >= 27.5f || g_perfLastEeWorkMs.load(std::memory_order_relaxed) >= 27.5f || (reqVb == 2u && realElapsedMs >= 30.5f)))
                 {
                     *reinterpret_cast<uint32_t*>(m_rdram + 0x00753D80u) = reqVb;
                 }

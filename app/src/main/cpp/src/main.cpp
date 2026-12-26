@@ -864,6 +864,7 @@ void bootAndroidRuntime(ANativeWindow* win, int width, int height, int rendererI
     }
     if (godhand_get_device_tier() <= 1) {
         scale = std::min(scale, 0.75f);
+        setDefaultEnv("PS2X_WARM_BG_THREADS", "1");
     }
     setEnv("PS2X_GS_SCALE", std::to_string(scale));
     setEnv("GODHAND_TARGET_FPS_IDX", (fpsIdx == 1) ? "1" : "0"); // 0 = 30 FPS console target, 1 = 60 FPS mode

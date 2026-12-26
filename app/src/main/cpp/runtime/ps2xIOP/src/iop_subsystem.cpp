@@ -16,6 +16,7 @@ namespace
     std::atomic<void (*)(const char *, bool)> g_iopProfModule{nullptr};
     std::atomic<void (*)(const char *, uint32_t)> g_iopProfMissingImport{nullptr};
     std::atomic<void (*)(uint64_t, uint64_t)> g_iopProfSteps{nullptr};
+    std::atomic<void (*)(uint64_t)> g_iopProfJoinWait{nullptr};
     std::mutex g_iopProfEarlyMutex;
     std::vector<std::pair<std::string, bool>> g_iopProfEarlyModules;
 }
@@ -38,6 +39,11 @@ extern "C" void ps2x_iop_set_profiler_hooks(
         for (const auto &[m, hle] : replay)
             onModule(m.c_str(), hle);
     }
+}
+
+extern "C" void ps2x_iop_set_io_profiler_hooks(void (*onJoinWait)(uint64_t ns))
+{
+    g_iopProfJoinWait.store(onJoinWait, std::memory_order_release);
 }
 
 bool ps2x_iop_profiler_steps_active() noexcept
@@ -170,7 +176,13 @@ namespace ps2x::iop
                 p.spinOnly = spin && *spin == '1';
                 // 5 us (was 20): at ~17k batches/s the 20 us spin was ~6-8 points of a core with no FPS effect (PROGRESS §75).
                 p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 5u);
+#if defined(__ANDROID__)
+                // Match desktop 200 us spin window so short SIF DMA joins avoid futex sleep/wake thrashing
+                // across sibling big cores (30 us caused 995k ctx switches and 97 s join wait in profiling).
                 p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
+#else
+                p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
+#endif
 #if defined(_WIN32)
                 constexpr const char *backendName = "spin then WaitOnAddress";
 #else
@@ -521,7 +533,12 @@ namespace ps2x::iop
 #endif
                     while (busy.load(std::memory_order_acquire) != 0u)
                         PS2X_IOP_SPIN_PAUSE();
-                const double waited = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - waitStart).count();
+                const auto waitedDur = std::chrono::steady_clock::now() - waitStart;
+                const uint64_t waitedNs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(waitedDur).count());
+                if (auto fn = g_iopProfJoinWait.load(std::memory_order_relaxed))
+                    fn(waitedNs);
+                const double waited = static_cast<double>(waitedNs) * 1e-3;
                 double expected = joinWaitUs.load(std::memory_order_relaxed);
                 while (!joinWaitUs.compare_exchange_weak(expected, expected + waited, std::memory_order_relaxed))
                 {
@@ -660,6 +677,8 @@ namespace ps2x::iop
         }
 #endif
 
+        // Keep batches compact (8192 EE cycles) so synchronous SIF DMA/RPC joins complete quickly
+        // instead of stalling EEThread behind 65536-cycle batches.
         static constexpr uint64_t kAsyncBatchEeCycles = 8192u;
         static constexpr uint64_t kMaxAsyncLagEeCycles = 512u * kAsyncBatchEeCycles;
 

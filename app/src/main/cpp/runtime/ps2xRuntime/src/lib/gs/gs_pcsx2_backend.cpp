@@ -45,6 +45,10 @@ typedef void* HMODULE;
 
 #if PS2X_HAS_PCSX2_GS
 extern "C" void godhand_perf_record_work_duration(int64_t ns);
+extern "C" void pcsx2gs_set_skip_present(int32_t skip);
+extern "C" void pcsx2gs_set_active_fps60(int32_t active);
+extern "C" int32_t pcsx2gs_last_vsync_skipped(void);
+extern "C" void pcsx2gs_get_idle_skip_stats(uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60);
 static_assert(sizeof(GSVSyncRegs) == sizeof(Pcsx2GsPrivRegs), "GSVSyncRegs must match Pcsx2GsPrivRegs");
 
 namespace
@@ -53,6 +57,10 @@ namespace
     void(__cdecl *g_setAspect)(uint32_t) = nullptr; // pcsx2gs_set_aspect, when the DLL has it
     void(*g_updateWindow)(void *, uint32_t, uint32_t) = nullptr;
     void(*g_setFrameskip)(int32_t) = nullptr;
+    void(*g_setSkipPresent)(int32_t) = nullptr;
+    void(*g_setActiveFps60)(int32_t) = nullptr;
+    int32_t(*g_lastVsyncSkipped)(void) = nullptr;
+    void(*g_getIdleSkipStats)(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *) = nullptr;
     void(*g_setUltraPotato)(int32_t) = nullptr;
     void(*g_flushShaderCache)(int) = nullptr;
     void(*g_setOption)(const char *, const char *) = nullptr;
@@ -90,6 +98,8 @@ namespace
 #endif
 
     std::atomic<int> g_frameskipMode{0}; // 0=Off (Guarantees uninterrupted 60Hz/30Hz VSync signaling)
+    std::atomic<int> g_targetFpsMode{1}; // 0=30 FPS, 1=60 FPS (synced from jni_bridge)
+    std::atomic<int> g_activeFps60{0};   // actual game target (0=30 FPS incl. cutscenes, 1=60 FPS)
     uint32_t g_frameskipCounter = 0;
     std::atomic<float> g_pendingScale{0.0f};
     std::atomic<int> g_pendingAspect{-1};
@@ -380,6 +390,10 @@ bool GSPcsx2Backend::Requested()
         g_api = pcsx2gs_get_api(PCSX2GS_API_VERSION);
         g_setAspect = pcsx2gs_set_aspect;
         g_setFrameskip = pcsx2gs_set_frameskip;
+        g_setSkipPresent = pcsx2gs_set_skip_present;
+        g_setActiveFps60 = pcsx2gs_set_active_fps60;
+        g_lastVsyncSkipped = pcsx2gs_last_vsync_skipped;
+        g_getIdleSkipStats = pcsx2gs_get_idle_skip_stats;
         g_setUltraPotato = pcsx2gs_set_ultra_potato;
         g_updateWindow = pcsx2gs_update_window;
         g_flushShaderCache = pcsx2gs_flush_shader_cache;
@@ -407,6 +421,15 @@ bool GSPcsx2Backend::Requested()
                 const auto setFrameskip = reinterpret_cast<void(*)(int32_t)>(dlsym(module, "pcsx2gs_set_frameskip"));
                 if (setFrameskip)
                     g_setFrameskip = setFrameskip;
+                const auto setSkipPresent = reinterpret_cast<void(*)(int32_t)>(dlsym(module, "pcsx2gs_set_skip_present"));
+                if (setSkipPresent)
+                    g_setSkipPresent = setSkipPresent;
+                if (const auto setActiveFps60 = reinterpret_cast<void(*)(int32_t)>(dlsym(module, "pcsx2gs_set_active_fps60")))
+                    g_setActiveFps60 = setActiveFps60;
+                if (const auto lastVsyncSkipped = reinterpret_cast<int32_t(*)(void)>(dlsym(module, "pcsx2gs_last_vsync_skipped")))
+                    g_lastVsyncSkipped = lastVsyncSkipped;
+                if (const auto getIdleSkipStats = reinterpret_cast<void(*)(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *)>(dlsym(module, "pcsx2gs_get_idle_skip_stats")))
+                    g_getIdleSkipStats = getIdleSkipStats;
                 const auto setUltraPotato = reinterpret_cast<void(*)(int32_t)>(dlsym(module, "pcsx2gs_set_ultra_potato"));
                 if (setUltraPotato)
                     g_setUltraPotato = setUltraPotato;
@@ -463,6 +486,8 @@ bool GSPcsx2Backend::Requested()
                 g_updateWindow = g_api->update_window;
             if (g_setFrameskip)
                 g_setFrameskip(g_frameskipMode.load(std::memory_order_relaxed));
+            if (g_setActiveFps60)
+                g_setActiveFps60(g_activeFps60.load(std::memory_order_relaxed));
             if (g_setUltraPotato)
                 g_setUltraPotato(g_ultraPotatoMode.load(std::memory_order_relaxed));
             __android_log_print(ANDROID_LOG_INFO, "GodHandNative", "[gs] renderer: PCSX2 GS bound successfully on Android!");
@@ -1095,6 +1120,21 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
     const auto presentStart = std::chrono::steady_clock::now();
     g_api->vsync(reinterpret_cast<const Pcsx2GsPrivRegs *>(&regs));
     g_nativeOnNow.store(g_nativeOn && g_nativeOn() != 0u, std::memory_order_relaxed);
+    const bool idleSkipped = (g_lastVsyncSkipped && g_lastVsyncSkipped() != 0);
+    static uint64_t s_accumSkippedRawGifNs = 0u;
+    static uint64_t s_accumSkippedNativeDrawNs = 0u;
+    static int64_t s_prevVblankWorkNs = 0;
+    if (idleSkipped)
+    {
+        const uint64_t rgNs = g_perfRawGifNs.exchange(0u, std::memory_order_relaxed);
+        const uint64_t ndNs = g_perfNativeDrawNs.exchange(0u, std::memory_order_relaxed);
+        s_accumSkippedRawGifNs += rgNs;
+        s_accumSkippedNativeDrawNs += ndNs;
+        const int64_t eeNs = static_cast<int64_t>(std::max(0.0f, g_perfLastEeWorkMs.load(std::memory_order_relaxed)) * 1e6f);
+        s_prevVblankWorkNs = std::max(s_prevVblankWorkNs, std::max(static_cast<int64_t>(rgNs + ndNs), eeNs));
+        ++m_fields;
+        return;
+    }
     WriteFrameTime(presentStart);
     g_presents.fetch_add(1u, std::memory_order_relaxed);
 
@@ -1212,16 +1252,56 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
     const auto presentEnd = std::chrono::steady_clock::now();
     const int64_t presentNs = std::chrono::duration_cast<std::chrono::nanoseconds>(presentEnd - presentStart).count();
     const float presentDurationMs = static_cast<float>(presentNs) * 1e-6f;
-    const uint64_t rawGifNs = g_perfRawGifNs.exchange(0u, std::memory_order_relaxed);
+    const uint64_t rawGifNs = g_perfRawGifNs.exchange(0u, std::memory_order_relaxed) + s_accumSkippedRawGifNs;
+    s_accumSkippedRawGifNs = 0u;
     const float rawGifMs = static_cast<float>(rawGifNs) * 1e-6f;
     g_perfLastRawGifMs.store(rawGifMs, std::memory_order_relaxed);
-    const uint64_t nativeDrawNs = g_perfNativeDrawNs.exchange(0u, std::memory_order_relaxed);
+    const uint64_t nativeDrawNs = g_perfNativeDrawNs.exchange(0u, std::memory_order_relaxed) + s_accumSkippedNativeDrawNs;
+    s_accumSkippedNativeDrawNs = 0u;
     const float nativeDrawMs = static_cast<float>(nativeDrawNs) * 1e-6f;
     g_perfLastNativeDrawMs.store(nativeDrawMs, std::memory_order_relaxed);
-    // Report actual active CPU/GS submission + GIF work duration to ADPF (never idle VSync sleep).
-    const int64_t activeWorkNs = static_cast<int64_t>(rawGifNs + nativeDrawNs) + presentNs;
-    if (activeWorkNs > 0) {
-        godhand_perf_record_work_duration(activeWorkNs);
+    // Smooth hysteresis ADPF work duration reporting:
+    // Previously dropping floorNs from 22 ms -> 15 ms at 29.0 FPS (below the 16.67 ms target) caused
+    // MediaTek DVFS to sawtooth big cores down to 400-900 MHz. Hold a steady floor slightly above
+    // target and ramp up immediately on slips, relaxing slowly only after ~1.5 s locked at full speed.
+    const int64_t gsWorkNs = static_cast<int64_t>(rawGifNs + nativeDrawNs) + presentNs;
+    const int64_t eeWorkNs = static_cast<int64_t>(std::max(0.0f, g_perfLastEeWorkMs.load(std::memory_order_relaxed)) * 1e6f);
+    const int64_t curWorkNs = std::max(gsWorkNs, eeWorkNs);
+    const int64_t pairWorkNs = std::max(curWorkNs, s_prevVblankWorkNs);
+    s_prevVblankWorkNs = curWorkNs;
+
+    const bool is60Active = (g_activeFps60.load(std::memory_order_relaxed) != 0);
+    const float curGameFpsForAdpf = g_statGameFps.load(std::memory_order_relaxed);
+    static int64_t s_adpfFloor30Ns = int64_t{17500000};
+    static int s_adpfLocked30Frames = 0;
+    static int64_t s_adpfFloor60Ns = int64_t{17000000};
+    static int s_adpfLocked60Frames = 0;
+    int64_t reportedAdpfNs = is60Active ? curWorkNs : pairWorkNs;
+    if (!is60Active) {
+        if (curGameFpsForAdpf > 5.0f && curGameFpsForAdpf < 29.6f) {
+            s_adpfFloor30Ns = std::min<int64_t>(int64_t{22000000}, s_adpfFloor30Ns + int64_t{1500000});
+            s_adpfLocked30Frames = 0;
+        } else if (curGameFpsForAdpf >= 29.8f) {
+            if (++s_adpfLocked30Frames >= 45) {
+                s_adpfFloor30Ns = std::max<int64_t>(int64_t{17500000}, s_adpfFloor30Ns - int64_t{500000});
+                s_adpfLocked30Frames = 30;
+            }
+        }
+        reportedAdpfNs = std::max(reportedAdpfNs, s_adpfFloor30Ns);
+    } else {
+        if (curGameFpsForAdpf > 5.0f && curGameFpsForAdpf < 59.0f) {
+            s_adpfFloor60Ns = std::min<int64_t>(int64_t{20500000}, s_adpfFloor60Ns + int64_t{1000000});
+            s_adpfLocked60Frames = 0;
+        } else if (curGameFpsForAdpf >= 59.8f) {
+            if (++s_adpfLocked60Frames >= 90) {
+                s_adpfFloor60Ns = std::max<int64_t>(int64_t{16800000}, s_adpfFloor60Ns - int64_t{400000});
+                s_adpfLocked60Frames = 60;
+            }
+        }
+        reportedAdpfNs = std::max(reportedAdpfNs, s_adpfFloor60Ns);
+    }
+    if (reportedAdpfNs > 0) {
+        godhand_perf_record_work_duration(reportedAdpfNs);
     }
     const bool resetAfterPause = g_perfResetAfterPause.exchange(false, std::memory_order_acq_rel);
     if (!resetAfterPause && g_perfLastPresent.time_since_epoch().count() != 0) {
@@ -1287,15 +1367,20 @@ void GSPcsx2Backend::VSync(const GSVSyncRegs &regs)
             const float rawGameFps = (windowSec > 0.0) ? static_cast<float>((curGameFrames - g_perfWindowStartGameFrames) / windowSec) : 0.0f;
 
             // Exponential moving average (EMA) filter (70% history + 30% sample):
-            // Eliminates discrete frame integer quantization (28/32 jumping) while tracking real frame shifts cleanly
-            const float prevGameFps = g_statGameFps.load(std::memory_order_relaxed);
+            // Reset EMA when actual game target flips (live 30<->60 switch or cutscene 30 FPS)
+            // so HUD speed% stays accurate (~100%) instead of lagging at 43% or 190-200%.
+            static int s_lastActiveFps60 = -1;
+            const int curActiveFps60 = g_activeFps60.load(std::memory_order_relaxed);
+            const bool targetChanged = (s_lastActiveFps60 >= 0 && curActiveFps60 != s_lastActiveFps60);
+            s_lastActiveFps60 = curActiveFps60;
+
+            const float prevGameFps = targetChanged ? 0.0f : g_statGameFps.load(std::memory_order_relaxed);
             const float smoothGameFps = (prevGameFps > 0.0f) ? (prevGameFps * 0.7f + rawGameFps * 0.3f) : rawGameFps;
 
             const float prevScreenFps = g_statScreenFps.load(std::memory_order_relaxed);
             const float smoothScreenFps = (prevScreenFps > 0.0f) ? (prevScreenFps * 0.7f + rawScreenFps * 0.3f) : rawScreenFps;
 
-            const char *targetFpsEnv = std::getenv("GODHAND_TARGET_FPS_IDX");
-            const float targetGameFps = (targetFpsEnv && std::atoi(targetFpsEnv) == 1) ? 60.0f : 30.0f;
+            const float targetGameFps = (curActiveFps60 != 0) ? 60.0f : 30.0f;
             const float gameSpeed = (targetGameFps > 0.0f) ? ((smoothGameFps / targetGameFps) * 100.0f) : 100.0f;
 
             g_statScreenFps.store(smoothScreenFps, std::memory_order_relaxed);
@@ -1357,6 +1442,21 @@ extern "C" {
 
 void godhand_perf_record_game_frame() {
     g_perfGameFrames.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void godhand_set_target_fps_mode(int mode) {
+    g_targetFpsMode.store(mode, std::memory_order_relaxed);
+    const int active = (mode == 1) ? 1 : 0;
+    g_activeFps60.store(active, std::memory_order_relaxed);
+    if (g_setActiveFps60)
+        g_setActiveFps60(active);
+}
+
+void godhand_set_active_fps60(int active) {
+    const int val = active ? 1 : 0;
+    g_activeFps60.store(val, std::memory_order_relaxed);
+    if (g_setActiveFps60)
+        g_setActiveFps60(val);
 }
 
 void godhand_perf_add_rawgif_ns(uint64_t ns) {
@@ -1781,3 +1881,17 @@ std::string GSPcsx2Backend::TriggerDump(const std::string &) { return {}; }
 extern "C" void godhand_flush_shader_cache(bool) {}
 
 #endif // PS2X_HAS_PCSX2_GS
+
+extern "C" void godhand_gs_get_idle_skip_stats(
+    uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60)
+{
+    if (skipped) *skipped = 0;
+    if (missRegs) *missRegs = 0;
+    if (missWork) *missWork = 0;
+    if (missPrev) *missPrev = 0;
+    if (missFps60) *missFps60 = 0;
+#if PS2X_HAS_PCSX2_GS
+    if (g_getIdleSkipStats)
+        g_getIdleSkipStats(skipped, missRegs, missWork, missPrev, missFps60);
+#endif
+}

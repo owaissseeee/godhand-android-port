@@ -269,6 +269,15 @@ namespace GSWarm
 
 	inline unsigned Threads(bool background)
 	{
+		if (background)
+		{
+			static const unsigned s_bgCap = [] {
+				const char* env = std::getenv("PS2X_WARM_BG_THREADS");
+				return (env && *env) ? std::max(1u, static_cast<unsigned>(std::atoi(env))) : 0u;
+			}();
+			if (s_bgCap > 0u)
+				return s_bgCap;
+		}
 		const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
 		return background ? (cores >= 8 ? 2u : 1u) : std::max(1u, cores - 1);
 	}

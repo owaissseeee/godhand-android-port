@@ -30,8 +30,10 @@
 #include "imgui.h"
 
 #include <bit>
+#include <chrono>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
@@ -127,6 +129,21 @@ namespace ReplaceVK
 		}
 	}
 } // namespace ReplaceVK
+
+namespace
+{
+	std::mutex s_rpMetaMutex;
+	std::unordered_map<VkRenderPass, uint16_t> s_rpLoadStoreMeta;
+
+	uint16_t packRpLoadStore(VkAttachmentLoadOp lop, VkAttachmentStoreOp sop)
+	{
+		const uint16_t l = (lop == VK_ATTACHMENT_LOAD_OP_CLEAR) ? 1u
+			: (lop == VK_ATTACHMENT_LOAD_OP_DONT_CARE) ? 2u
+			: 0u;
+		const uint16_t s = (sop == VK_ATTACHMENT_STORE_OP_DONT_CARE) ? 1u : 0u;
+		return static_cast<uint16_t>(l | (s << 8));
+	}
+} // namespace
 
 static bool IsDATEModePrimIDInit(u32 flag)
 {
@@ -2020,6 +2037,13 @@ VkRenderPass GSDeviceVK::CreateCachedRenderPass(RenderPassCacheKey key)
 	}
 
 	m_render_pass_cache.emplace(key.key, pass);
+	{
+		const bool hasColor = (key.color_format != VK_FORMAT_UNDEFINED);
+		const VkAttachmentLoadOp lop = static_cast<VkAttachmentLoadOp>(hasColor ? key.color_load_op : key.depth_load_op);
+		const VkAttachmentStoreOp sop = static_cast<VkAttachmentStoreOp>(hasColor ? key.color_store_op : key.depth_store_op);
+		std::lock_guard<std::mutex> lk(s_rpMetaMutex);
+		s_rpLoadStoreMeta[pass] = packRpLoadStore(lop, sop);
+	}
 	return pass;
 }
 
@@ -2610,6 +2634,39 @@ void GSDeviceVK::Destroy()
 	Vulkan::UnloadVulkanLibrary();
 }
 
+#if defined(__ANDROID__)
+static DisplayRotation SwapChainTransformToRotation(VkSurfaceTransformFlagBitsKHR transform)
+{
+	switch (transform)
+	{
+		case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:
+			return DisplayRotation::Rot270; // panel rotates 90 CW -> pre-rotate 90 CCW
+		case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR:
+			return DisplayRotation::Rot180;
+		case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR:
+			return DisplayRotation::Rot90; // panel rotates 90 CCW -> pre-rotate 90 CW
+		default:
+			return DisplayRotation::Rot0;
+	}
+}
+
+static void SyncSwapChainRotation(const VKSwapChain* swap_chain)
+{
+	if (!swap_chain)
+		return;
+	const VkSurfaceTransformFlagBitsKHR tf = swap_chain->GetTransform();
+	const DisplayRotation rot = SwapChainTransformToRotation(tf);
+	if (GSConfig.Rotation != rot)
+	{
+		Console.WriteLnFmt("Vulkan: preTransform={} -> DisplayRotation={}",
+			static_cast<unsigned>(tf), static_cast<unsigned>(rot));
+		GSConfig.Rotation = rot;
+	}
+}
+#else
+static inline void SyncSwapChainRotation(const VKSwapChain*) {}
+#endif
+
 bool GSDeviceVK::UpdateWindow()
 {
 	DestroySurface();
@@ -2630,6 +2687,7 @@ bool GSDeviceVK::UpdateWindow()
 		if (m_swap_chain->RecreateSurface(m_window_info))
 		{
 			m_window_info = m_swap_chain->GetWindowInfo();
+			SyncSwapChainRotation(m_swap_chain.get());
 			return true;
 		}
 
@@ -2654,6 +2712,7 @@ bool GSDeviceVK::UpdateWindow()
 	}
 
 	m_window_info = m_swap_chain->GetWindowInfo();
+	SyncSwapChainRotation(m_swap_chain.get());
 	RenderBlankFrame();
 	InvalidateCachedState();
 	SetInitialState(m_current_command_buffer);
@@ -2683,6 +2742,7 @@ void GSDeviceVK::ResizeWindow(u32 new_window_width, u32 new_window_height, float
 	}
 
 	m_window_info = m_swap_chain->GetWindowInfo();
+	SyncSwapChainRotation(m_swap_chain.get());
 }
 
 bool GSDeviceVK::SupportsExclusiveFullscreen() const
@@ -2788,7 +2848,15 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 		vkCmdEndQuery(m_current_command_buffer, m_pipeline_statistics_query_pool, m_current_frame);
 	}
 
+	const bool dpAcq = pcsx2gs::prof::active();
+	const auto dpAcqT0 = dpAcq ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	VkResult res = m_resize_requested ? VK_ERROR_OUT_OF_DATE_KHR : m_swap_chain->AcquireNextImage();
+	if (dpAcq)
+	{
+		const uint64_t acqNs = static_cast<uint64_t>(
+			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dpAcqT0).count());
+		pcsx2gs::prof::recordPhaseNs(pcsx2gs::prof::kPhaseAcquireNextImage, acqNs);
+	}
 	if (res != VK_SUCCESS)
 	{
 		m_swap_chain->ReleaseCurrentImage();
@@ -2871,6 +2939,20 @@ void GSDeviceVK::EndPresent()
 	SubmitCommandBuffer(m_swap_chain.get());
 	MoveToNextCommandBuffer();
 	InvalidateCachedState();
+#if defined(__ANDROID__)
+	if (g_vulkan_shader_cache)
+	{
+		static std::chrono::steady_clock::time_point s_lastPeriodicFlush{};
+		const auto now = std::chrono::steady_clock::now();
+		if (s_lastPeriodicFlush.time_since_epoch().count() == 0)
+			s_lastPeriodicFlush = now;
+		else if (now - s_lastPeriodicFlush >= std::chrono::seconds(10))
+		{
+			s_lastPeriodicFlush = now;
+			g_vulkan_shader_cache->FlushPipelineCache();
+		}
+	}
+#endif
 }
 
 bool GSDeviceVK::IsPresenting() const
@@ -3086,6 +3168,7 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 
 		// NOTE: This is assigned afterwards, because some platforms can modify the window info (e.g. Metal).
 		m_window_info = m_swap_chain->GetWindowInfo();
+		SyncSwapChainRotation(m_swap_chain.get());
 	}
 
 	surface_cleanup.Cancel();
@@ -6440,7 +6523,23 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 
 	m_command_buffer_render_passes++;
 	if (pcsx2gs::prof::active())
-		pcsx2gs::prof::recordRenderPass(pcsx2gs::prof::kRpTfx, 0u, 0u);
+	{
+		uint32_t loadOp = 0u;
+		uint32_t storeOp = 0u;
+		{
+			std::lock_guard<std::mutex> lk(s_rpMetaMutex);
+			if (const auto it = s_rpLoadStoreMeta.find(rp); it != s_rpLoadStoreMeta.end())
+			{
+				loadOp = it->second & 0xFFu;
+				storeOp = (it->second >> 8) & 0xFFu;
+			}
+		}
+		const bool isUtil = (rp == m_utility_color_render_pass_load ||
+		                     rp == m_utility_color_render_pass_discard ||
+		                     rp == m_utility_depth_render_pass_load ||
+		                     rp == m_utility_depth_render_pass_discard);
+		pcsx2gs::prof::recordRenderPass(isUtil ? pcsx2gs::prof::kRpStretchRect : pcsx2gs::prof::kRpTfx, loadOp, storeOp);
+	}
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -6457,7 +6556,15 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 		cv_count, cv};
 
 	if (pcsx2gs::prof::active())
-		pcsx2gs::prof::recordRenderPass(pcsx2gs::prof::kRpStretchRect, 1u, 0u);
+	{
+		uint32_t storeOp = 0u;
+		{
+			std::lock_guard<std::mutex> lk(s_rpMetaMutex);
+			if (const auto it = s_rpLoadStoreMeta.find(rp); it != s_rpLoadStoreMeta.end())
+				storeOp = (it->second >> 8) & 0xFFu;
+		}
+		pcsx2gs::prof::recordRenderPass(pcsx2gs::prof::kRpStretchRect, 1u, storeOp);
+	}
 	vkCmdBeginRenderPass(GetCurrentCommandBuffer(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 }
 

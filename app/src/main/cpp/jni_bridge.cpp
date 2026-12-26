@@ -491,6 +491,7 @@ Java_com_owaissseeee_godhand_NativeBridge_setGameCacheDirectory(
 
 
 extern "C" void godhand_set_frameskip_mode(int mode);
+extern "C" void godhand_set_target_fps_mode(int mode);
 
 JNIEXPORT void JNICALL
 Java_com_owaissseeee_godhand_NativeBridge_onSurfaceCreated(
@@ -508,11 +509,14 @@ Java_com_owaissseeee_godhand_NativeBridge_onSurfaceCreated(
     }
 
     godhand_set_frameskip_mode(frameskipIdx);
+    godhand_set_target_fps_mode(fpsIdx);
     godhand::mobile::setScreenDimensions(width, height);
     godhand::mobile::setFpsMode(fpsIdx);
     godhand::mobile::setAspectMode(aspectIdx);
 
-    float target_hz = (fpsIdx == 1) ? 60.0f : 30.0f;
+    // Keep surface frame rate aligned with GameActivity's 60 Hz display mode in both 30 and 60 FPS
+    // modes to avoid SurfaceFlinger 30 Hz vs FIFO 60 Hz pacing conflicts (20-25 FPS drops).
+    const float target_hz = 60.0f;
     using PFN_setFrameRate = int (*)(ANativeWindow*, float, int8_t);
     static auto pfn_setFrameRate = reinterpret_cast<PFN_setFrameRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
     if (pfn_setFrameRate && win) {
@@ -832,6 +836,15 @@ Java_com_owaissseeee_godhand_NativeBridge_setFpsMode(
     JNIEnv* /*env*/, jobject /*thiz*/, jint fpsIdx)
 {
     godhand::mobile::setFpsMode(fpsIdx);
+    godhand_set_target_fps_mode(fpsIdx);
+    // Always keep surface pacing at 60 Hz to match preferredRefreshRate and prevent 30 Hz FIFO drops.
+    const float target_hz = 60.0f;
+    using PFN_setFrameRate = int (*)(ANativeWindow*, float, int8_t);
+    static auto pfn_setFrameRate = reinterpret_cast<PFN_setFrameRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"));
+    ANativeWindow* win = g_native_window.load(std::memory_order_acquire);
+    if (pfn_setFrameRate && win) {
+        pfn_setFrameRate(win, target_hz, 0);
+    }
     LOGI("NativeBridge: Target FPS mode set to %d (%s)", fpsIdx, (fpsIdx == 1) ? "60 FPS" : "30 FPS");
 }
 
@@ -1025,6 +1038,29 @@ Java_com_owaissseeee_godhand_NativeBridge_getAsyncVifQueueDepth(
     JNIEnv* /*env*/, jobject /*thiz*/)
 {
     return static_cast<jint>(ps2_async_vif_get_queue_depth());
+}
+
+JNIEXPORT void JNICALL
+Java_com_owaissseeee_godhand_NativeBridge_setDisableNativeAudioHle(
+    JNIEnv* /*env*/, jobject /*thiz*/, jboolean disabled)
+{
+    static const char* const kVars[] = {
+        "KAMITE_NATIVE_AUDIO_CRI",
+        "KAMITE_NATIVE_AUDIO_TICK",
+        "KAMITE_NATIVE_AUDIO_PSMOUT",
+        "KAMITE_NATIVE_AUDIO_RPC",
+        "KAMITE_NATIVE_AUDIO_SE",
+    };
+    if (disabled == JNI_TRUE)
+    {
+        for (const char* k : kVars)
+            setenv(k, "0", 1);
+    }
+    else
+    {
+        for (const char* k : kVars)
+            unsetenv(k);
+    }
 }
 
 JNIEXPORT void JNICALL

@@ -147,7 +147,7 @@ namespace pcsx2gs::prof
         const char *phaseName(uint8_t p) noexcept
         {
             static constexpr const char *kNames[kPhaseCount] = {
-                "RenderHW", "BeginPresent", "QueueSubmit", "Present", "TexUpload", "Readback", "PostFX"};
+                "RenderHW", "BeginPresent", "QueueSubmit", "Present", "TexUpload", "Readback", "PostFX", "AcquireNextImage"};
             return p < kPhaseCount ? kNames[p] : "Other";
         }
 

@@ -24,6 +24,8 @@
 #include <utility>
 #include <vector>
 
+extern "C" void godhand_deep_prof_log_note(const char *line);
+
 namespace kamite::audio::snd_native
 {
     namespace
@@ -1064,8 +1066,11 @@ namespace kamite::audio::snd_native
             site.mode = mode;
         if (mode == Mode::Off)
         {
-            if (!text.empty())
-                std::fprintf(stderr, "[native-audio] snddrv natives off (KAMITE_NATIVE_AUDIO_SE=%s)\n", text.c_str());
+            char nbuf[192];
+            std::snprintf(nbuf, sizeof(nbuf), "[native-audio] snddrv=off (se=%s master=%s)",
+                          text.empty() ? "unset" : text.c_str(), master.empty() ? "unset" : master.c_str());
+            std::fprintf(stderr, "%s\n", nbuf);
+            godhand_deep_prof_log_note(nbuf);
             return;
         }
         iop_report::setOutput(output, header);
@@ -1084,8 +1089,13 @@ namespace kamite::audio::snd_native
             ps2x::iop::setSpu2Observer(&observeSpu2);
         ps2x::iop::registerNativeModule(std::move(module));
         audio::setVoiceOwnerLookup(&voiceOwner); // Gene's voice on the Voices slider; the port's lines on the game's voices
-        std::fprintf(stderr, "[native-audio] snddrv's worker pass + fno 0 / 3 / 6: %s (KAMITE_NATIVE_AUDIO_SE=%s)\n", modeName(mode),
-                     text.empty() ? "unset" : text.c_str());
+        {
+            char nbuf[192];
+            std::snprintf(nbuf, sizeof(nbuf), "[native-audio] snddrv=%s (se=%s)",
+                          modeName(mode), text.empty() ? "unset" : text.c_str());
+            std::fprintf(stderr, "%s\n", nbuf);
+            godhand_deep_prof_log_note(nbuf);
+        }
     }
 
     void end()

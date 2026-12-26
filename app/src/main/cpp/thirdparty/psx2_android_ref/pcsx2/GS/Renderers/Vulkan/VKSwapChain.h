@@ -89,7 +89,8 @@ public:
 		return &m_semaphores[m_current_semaphore].rendering_finished_semaphore;
 	}
 
-	VkFormat GetTextureFormat() const;
+	__fi VkFormat GetTextureFormat() const;
+	__fi VkSurfaceTransformFlagBitsKHR GetTransform() const { return m_transform; }
 	VkResult AcquireNextImage();
 	void ReleaseCurrentImage();
 	void ResetImageAcquireResult();
@@ -134,6 +135,7 @@ private:
 	u32 m_current_semaphore = 0;
 
 	VkPresentModeKHR m_present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+	VkSurfaceTransformFlagBitsKHR m_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 
 	std::optional<VkResult> m_image_acquire_result;
 	std::optional<bool> m_exclusive_fullscreen_control;

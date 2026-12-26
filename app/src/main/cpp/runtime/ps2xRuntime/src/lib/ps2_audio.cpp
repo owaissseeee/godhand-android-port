@@ -7,6 +7,10 @@ namespace ps2x::iop
 {
     void setVoiceGain(float gain);
 }
+extern "C" void godhand_deep_prof_record_audio_submit(uint32_t frames, uint32_t peakAbs, uint64_t gapMs, uint32_t queuedSamples);
+extern "C" void godhand_deep_prof_record_audio_output_state(
+    uint32_t frames, uint32_t peakAbs, uint32_t queuedSamples,
+    int primed, int muted, float master, float bgm, float voice, float sfx);
 #include <algorithm>
 #include <cmath>
 #include <span>
@@ -273,13 +277,14 @@ struct PS2AudioBackend::Impl
     size_t read = 0u;
     size_t queued = 0u;
 #if defined(__ANDROID__)
-    // Start draining after ~64 ms buffered instead of 21 ms so playback builds headroom toward kRateTargetSamples (170 ms)
-    // instead of hugging 11-13% fill and underrunning on every minor frame spike.
-    static constexpr size_t kPrimeSamples = 6144u;
+    // Start draining after ~85 ms buffered and target ~256 ms (37.5% of ring) so 120-180 ms scene
+    // transitions never starve the ring buffer or cause crackling underruns.
+    static constexpr size_t kPrimeSamples = 8192u;
+    static constexpr size_t kRateTargetSamples = 24576u;
 #else
     static constexpr size_t kPrimeSamples = 2048u;
-#endif
     static constexpr size_t kRateTargetSamples = 16384u;
+#endif
     static constexpr int32_t kFadeFrames = 128;
     bool primed = false;
     int32_t fadePosition = 0;
@@ -346,11 +351,9 @@ struct PS2AudioBackend::Impl
         // Prevents buffer starvation and underrun crackle when Game EE dips to 20-25 FPS.
         static const bool rateControl = [] { const char *v = std::getenv("PS2X_AUDIO_RATE_CONTROL"); return !(v && *v == '0'); }();
         const double fill = (static_cast<double>(owner->queued) - static_cast<double>(kRateTargetSamples)) / static_cast<double>(kRateTargetSamples);
-        // Adaptive rate control: tracks SPU2 production rate and display pacing.
-        // On VRR / LTPO displays or during thermal dips, smoothly adjust consumption ratio:
-        // When buffer is high (fill > 0), consume slightly faster (up to 1.025x) to prevent buffer overflows without sudden drops.
-        // When buffer is low (fill < 0), consume slightly slower (down to 0.75x) to smoothly time-stretch and prevent underruns.
-        const double ratio = std::clamp(1.0 + fill * 0.12, 0.75, 1.025);
+        // Gentle micro-rate control: keep pitch within [-0.5, +0.4] semitones (no deep-pitch warble
+        // during dips) while the 256 ms ring headroom absorbs transient scene-transition pauses.
+        const double ratio = std::clamp(1.0 + fill * 0.04, 0.97, 1.025);
         for (size_t frame = 0u; frame < frames; ++frame)
         {
             if (owner->primed && owner->queued < 4u)
@@ -413,6 +416,13 @@ struct PS2AudioBackend::Impl
                                  : s_masterVolume.load(std::memory_order_relaxed);
         if (dpAudio)
         {
+            uint32_t outPeak = 0u;
+            for (size_t i = 0u; i < requested; ++i)
+            {
+                const int32_t s = output[i];
+                const uint32_t a = static_cast<uint32_t>(s < 0 ? -s : s);
+                if (a > outPeak) outPeak = a;
+            }
             const int64_t dpAudioEnd = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                            std::chrono::steady_clock::now().time_since_epoch())
                                            .count();
@@ -421,6 +431,14 @@ struct PS2AudioBackend::Impl
                 frames, fillPct, static_cast<float>(ratio),
                 dpAudioEnd > dpAudioStart ? static_cast<uint64_t>(dpAudioEnd - dpAudioStart) : 0u,
                 dpUnderrun, owner->queued >= (kRingSamples - 256u));
+            godhand_deep_prof_record_audio_output_state(
+                frames, outPeak, static_cast<uint32_t>(owner->queued),
+                owner->primed ? 1 : 0,
+                s_audioMuted.load(std::memory_order_relaxed) ? 1 : 0,
+                s_masterVolume.load(std::memory_order_relaxed),
+                s_bgmVolume.load(std::memory_order_relaxed),
+                s_voiceVolume.load(std::memory_order_relaxed),
+                s_sfxVolume.load(std::memory_order_relaxed));
         }
         if (master < 0.001f)
         {
@@ -580,15 +598,33 @@ void PS2AudioBackend::submitPcm(std::span<const int16_t> samples)
     // a time) is a gap. Counted for the stats whether or not the stretch is on (round 10: with the stretch off by
     // default every "0 gaps" said nothing about stalls vs a sustained slowdown).
     bool gap = false;
+    uint64_t gapMs = 0u;
     {
         Impl &d = *m_impl;
         const auto now = std::chrono::steady_clock::now();
-        gap = d.lastSubmit != std::chrono::steady_clock::time_point{} && now - d.lastSubmit > std::chrono::milliseconds(50);
         if (d.lastSubmit != std::chrono::steady_clock::time_point{})
-            d.longestGap = std::max(d.longestGap, std::chrono::duration<double>(now - d.lastSubmit).count());
+        {
+            const auto dt = now - d.lastSubmit;
+            gap = dt > std::chrono::milliseconds(50);
+            gapMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(dt).count());
+            d.longestGap = std::max(d.longestGap, std::chrono::duration<double>(dt).count());
+        }
         if (gap)
             ++d.gaps;
         d.lastSubmit = now;
+    }
+    if (godhand::deepprof::active())
+    {
+        uint32_t inPeak = 0u;
+        for (size_t i = 0u; i < samples.size(); ++i)
+        {
+            const int32_t v = samples[i];
+            const uint32_t a = static_cast<uint32_t>(v < 0 ? -v : v);
+            if (a > inPeak) inPeak = a;
+        }
+        godhand_deep_prof_record_audio_submit(
+            static_cast<uint32_t>(samples.size() / 2u),
+            inPeak, gapMs, static_cast<uint32_t>(m_impl->queued));
     }
     if (stretchEnabled)
     {

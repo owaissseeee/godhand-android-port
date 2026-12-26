@@ -1900,6 +1900,52 @@ namespace godhand
                 "Smoke, dust & esp18 distortion filter via active bitmask");
         }
 
+        // Replace tight sceGsSyncPath busy-spin (0x003950F8) with blocking asyncvif::sync()
+        // so EE sleeps cleanly while VU1 finishes instead of burning big-core power polling MMIO.
+        // Never returns early while any DMA/VIF1/VU0/GIF busy bit remains asserted.
+        constexpr uint32_t kSceGsSyncPath = 0x003950F8u;
+        if (runtime.hasFunction(kSceGsSyncPath))
+        {
+            FunctionHooks::instance().replace(
+                kSceGsSyncPath,
+                "sceGsSyncPath_wait",
+                [](uint8_t */*rdram*/, R5900Context *ctx, PS2Runtime *rt) {
+                    if (rt)
+                    {
+                        PS2Memory &mem = rt->memory();
+                        ps2x::asyncvif::sync(mem);
+                        // Verify all 5 hardware busy bits polled by original MIPS loop:
+                        // D1_CHCR(0x100), D2_CHCR(0x100), VIF1_STAT(0x3), vu0_vpu_stat(0x100), GIF_STAT(0xC00)
+                        for (uint32_t iter = 0u; iter < 4096u; ++iter)
+                        {
+                            const bool busy =
+                                ((mem.readIORegister(0x10009000u) & 0x100u) != 0u) ||
+                                ((mem.readIORegister(0x1000A000u) & 0x100u) != 0u) ||
+                                ((mem.readIORegister(0x10003C00u) & 0x3u) != 0u) ||
+                                (ctx && (ctx->vu0_vpu_stat & 0x100u) != 0u) ||
+                                ((mem.readIORegister(0x10003020u) & 0xC00u) != 0u);
+                            if (!busy)
+                                break;
+                            if (rt->eeCheckpointDue())
+                            {
+                                if (ctx)
+                                    ctx->pc = 0x003950F8u;
+                                return;
+                            }
+                            if (iter > 4u)
+                                std::this_thread::yield();
+                        }
+                    }
+                    if (ctx)
+                    {
+                        ctx->r[2] = _mm_setzero_si128();
+                        ctx->pc = GPR_U32(ctx, 31);
+                    }
+                },
+                ReplacementStatus::Native,
+                "Replaces sceGsSyncPath busy-spin loop with blocking asyncvif::sync wait");
+        }
+
         AzelCharacterManager::instance().attachHooks(runtime);
     }
 }

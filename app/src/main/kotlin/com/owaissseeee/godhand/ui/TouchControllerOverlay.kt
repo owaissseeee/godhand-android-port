@@ -877,6 +877,7 @@ class TouchControllerOverlay(context: Context) : View(context) {
     }
 
     private var lastDrawnFps = 0
+    private var lastDrawnSpeed = -1
 
     private fun updateCachedFpsStrings() {
         when (fpsMode) {
@@ -921,8 +922,13 @@ class TouchControllerOverlay(context: Context) : View(context) {
             }
             if (fpsMode != FpsOverlayMode.HIDDEN) {
                 val curFpsInt = if (fpsMode == FpsOverlayMode.COMPACT) gameFps.toInt() else screenFps.toInt()
-                if (fpsMode == FpsOverlayMode.DETAILED_DEBUG || kotlin.math.abs(curFpsInt - lastDrawnFps) >= 1 || lastDrawnFps == 0) {
+                val curSpeedInt = gameSpeed.toInt()
+                if (fpsMode == FpsOverlayMode.DETAILED_DEBUG ||
+                    kotlin.math.abs(curFpsInt - lastDrawnFps) >= 1 ||
+                    kotlin.math.abs(curSpeedInt - lastDrawnSpeed) >= 2 ||
+                    lastDrawnFps == 0) {
                     lastDrawnFps = curFpsInt
+                    lastDrawnSpeed = curSpeedInt
                     updateCachedFpsStrings()
                     invalidate()
                 }

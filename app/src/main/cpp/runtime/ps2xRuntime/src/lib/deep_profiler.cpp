@@ -53,6 +53,7 @@ extern "C" void ps2xGsGetStallStats(
     bool *active, uint64_t *stalls, uint64_t *forcedReleases,
     uint64_t *queueBytes, uint64_t *peakBytes, uint32_t *queuePackets);
 extern "C" void godhand_gs_get_queue_stats(uint32_t *outChunks, uint64_t *outBytes);
+extern "C" void godhand_gs_get_idle_skip_stats(uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60);
 extern "C" void godhand_async_vif_get_prof_stats(
     uint64_t *vifExecNs, uint64_t *gifDrainNs, uint64_t *gifPublishNs,
     uint64_t *detachCopyNs, uint64_t *poolHits, uint64_t *poolMisses,
@@ -61,6 +62,7 @@ extern "C" void ps2x_iop_set_profiler_hooks(
     void (*onModule)(const char *name, bool hle),
     void (*onMissingImport)(const char *modName, uint32_t nid),
     void (*onSteps)(uint64_t steps, uint64_t ns));
+extern "C" void ps2x_iop_set_io_profiler_hooks(void (*onJoinWait)(uint64_t ns));
 
 namespace godhand::deepprof
 {
@@ -70,6 +72,7 @@ namespace godhand::deepprof
     namespace
     {
         constexpr size_t kFrameRingCap = 4096u;
+        constexpr size_t kFreezeRingCap = 128u;
         constexpr size_t kAnomalyRingCap = 2048u;
         constexpr size_t kMaxCallDepth = 256u;
         constexpr size_t kMaxCallerEdges = 4096u;
@@ -365,9 +368,15 @@ namespace godhand::deepprof
             // Caller->callee edges (guarded by mapMutex, sampled/capped)
             std::unordered_map<uint64_t, uint64_t> callerEdges;
 
-            // Frame ring + session latency histogram (0..500 ms in 1 ms buckets)
+            // Frame ring + permanent >=50ms freeze ring + session latency histogram (0..500 ms in 1 ms buckets)
             std::vector<FrameRecord> frameRing;
             std::atomic<size_t> frameHead{0};
+            std::vector<FrameRecord> freezeRing;
+            std::atomic<size_t> freezeHead{0};
+            std::atomic<uint64_t> frameVu1Ns{0};
+            std::atomic<uint64_t> frameCdvdNs{0};
+            std::atomic<uint64_t> frameMcNs{0};
+            std::atomic<uint64_t> frameIopJoinWaitNs{0};
             std::array<std::atomic<uint64_t>, 502> frameHistMs{}; // [500]=500..999, [501]=1000+
             std::atomic<float> lastGpuMs{0.0f};
             std::atomic<float> worstMs{0.0f};
@@ -421,6 +430,16 @@ namespace godhand::deepprof
             std::unordered_map<std::string, uint64_t> iopMissingImports;
             std::atomic<uint64_t> iopSteps{0};
             std::atomic<uint64_t> iopStepNs{0};
+            std::atomic<uint64_t> iopJoinWaitCount{0};
+            std::atomic<uint64_t> iopJoinWaitNs{0};
+            std::atomic<uint64_t> iopJoinWaitMaxNs{0};
+            std::atomic<uint64_t> cdvdReadCount{0};
+            std::atomic<uint64_t> cdvdReadBytes{0};
+            std::atomic<uint64_t> cdvdReadNs{0};
+            std::atomic<uint64_t> cdvdReadMaxNs{0};
+            std::atomic<uint64_t> mcOpCount{0};
+            std::atomic<uint64_t> mcOpNs{0};
+            std::atomic<uint64_t> mcOpMaxNs{0};
             std::atomic<uint64_t> audioCallbacks{0};
             std::atomic<uint64_t> audioFrames{0};
             std::atomic<uint64_t> audioTotalNs{0};
@@ -432,6 +451,28 @@ namespace godhand::deepprof
             double audioFillSum = 0.0;
             std::atomic<float> audioRatioMin{10.0f};
             std::atomic<float> audioRatioMax{0.0f};
+            // Cutscene / audio dropout tracking
+            std::atomic<int> inCutscene{0};
+            std::atomic<uint64_t> audioSubmits{0};
+            std::atomic<uint64_t> audioSubmitZeroPeak{0};
+            std::atomic<uint64_t> audioSubmitMaxGapMs{0};
+            std::atomic<uint64_t> audioSubmitGaps150ms{0};
+            std::atomic<uint64_t> audioInSilenceFrames{0};
+            std::atomic<uint64_t> audioInSilenceMaxMs{0};
+            std::atomic<uint64_t> audioOutSilenceFrames{0};
+            std::atomic<uint64_t> audioOutSilenceMaxMs{0};
+            std::atomic<uint64_t> audioDropoutEvents{0};
+            std::atomic<uint64_t> audioDropoutInCutscene{0};
+            std::atomic<bool> audioOutInDropout{false};
+            std::atomic<bool> audioInSilenceReported{false};
+            std::atomic<uint32_t> audioLastOutPeak{0};
+            std::atomic<uint32_t> audioLastQueued{0};
+            std::atomic<int> audioLastPrimed{0};
+            std::atomic<int> audioLastMuted{0};
+            std::atomic<float> audioLastMaster{1.0f};
+            std::atomic<float> audioLastBgm{1.0f};
+            std::atomic<float> audioLastVoice{1.0f};
+            std::atomic<float> audioLastSfx{1.0f};
 
             // Game-specific hook savings
             std::atomic<uint64_t> esp07SkippedTotal{0};
@@ -443,6 +484,7 @@ namespace godhand::deepprof
             std::atomic<uint64_t> totalAnomalyEvents{0};
             std::atomic<uint32_t> frameAnomalyFlags{0};
             std::atomic<uint32_t> secAnomalies{0};
+            std::vector<std::string> bootLogLines;
             std::vector<std::string> engineLogRing;
             size_t engineLogHead = 0;
 
@@ -479,6 +521,7 @@ namespace godhand::deepprof
             ProfilerState()
             {
                 frameRing.resize(kFrameRingCap);
+                freezeRing.resize(kFreezeRingCap);
                 anomalies.reserve(512);
                 timeSeries.reserve(256);
                 minFreqKhz.fill(0);
@@ -1040,6 +1083,7 @@ namespace godhand::deepprof
         void iopModuleCb(const char *name, bool hle) { recordIopModule(name, hle); }
         void iopMissingCb(const char *mod, uint32_t nid) { recordIopMissingImport(mod, nid); }
         void iopStepsCb(uint64_t steps, uint64_t ns) { recordIopStepBatch(steps, ns); }
+        void iopJoinWaitCb(uint64_t ns) { recordIopJoinWait(ns); }
 
     } // namespace
 
@@ -1055,6 +1099,7 @@ namespace godhand::deepprof
         s.funcStats = std::make_unique<FuncStatAtomic[]>(s.tableSlotCount);
         s.tableSnapshotReady = true;
         ps2x_iop_set_profiler_hooks(&iopModuleCb, &iopMissingCb, &iopStepsCb);
+        ps2x_iop_set_io_profiler_hooks(&iopJoinWaitCb);
         if (g_enabled.load(std::memory_order_acquire))
             applyTableWrapLocked(s);
     }
@@ -1148,6 +1193,11 @@ namespace godhand::deepprof
         s.totalEeIdleSkips.store(0, std::memory_order_relaxed);
         s.totalSkippedCycles.store(0, std::memory_order_relaxed);
         s.frameHead.store(0, std::memory_order_relaxed);
+        s.freezeHead.store(0, std::memory_order_relaxed);
+        s.frameVu1Ns.store(0, std::memory_order_relaxed);
+        s.frameCdvdNs.store(0, std::memory_order_relaxed);
+        s.frameMcNs.store(0, std::memory_order_relaxed);
+        s.frameIopJoinWaitNs.store(0, std::memory_order_relaxed);
         for (auto &h : s.frameHistMs) h.store(0, std::memory_order_relaxed);
         s.lastGpuMs.store(0.0f, std::memory_order_relaxed);
         s.worstMs.store(0.0f, std::memory_order_relaxed);
@@ -1198,6 +1248,16 @@ namespace godhand::deepprof
         s.iopMissingImports.clear();
         s.iopSteps.store(0, std::memory_order_relaxed);
         s.iopStepNs.store(0, std::memory_order_relaxed);
+        s.iopJoinWaitCount.store(0, std::memory_order_relaxed);
+        s.iopJoinWaitNs.store(0, std::memory_order_relaxed);
+        s.iopJoinWaitMaxNs.store(0, std::memory_order_relaxed);
+        s.cdvdReadCount.store(0, std::memory_order_relaxed);
+        s.cdvdReadBytes.store(0, std::memory_order_relaxed);
+        s.cdvdReadNs.store(0, std::memory_order_relaxed);
+        s.cdvdReadMaxNs.store(0, std::memory_order_relaxed);
+        s.mcOpCount.store(0, std::memory_order_relaxed);
+        s.mcOpNs.store(0, std::memory_order_relaxed);
+        s.mcOpMaxNs.store(0, std::memory_order_relaxed);
         s.audioCallbacks.store(0, std::memory_order_relaxed);
         s.audioFrames.store(0, std::memory_order_relaxed);
         s.audioTotalNs.store(0, std::memory_order_relaxed);
@@ -1209,6 +1269,23 @@ namespace godhand::deepprof
         s.audioFillSum = 0.0;
         s.audioRatioMin.store(10.0f, std::memory_order_relaxed);
         s.audioRatioMax.store(0.0f, std::memory_order_relaxed);
+        s.inCutscene.store(0, std::memory_order_relaxed);
+        s.audioSubmits.store(0, std::memory_order_relaxed);
+        s.audioSubmitZeroPeak.store(0, std::memory_order_relaxed);
+        s.audioSubmitMaxGapMs.store(0, std::memory_order_relaxed);
+        s.audioSubmitGaps150ms.store(0, std::memory_order_relaxed);
+        s.audioInSilenceFrames.store(0, std::memory_order_relaxed);
+        s.audioInSilenceMaxMs.store(0, std::memory_order_relaxed);
+        s.audioOutSilenceFrames.store(0, std::memory_order_relaxed);
+        s.audioOutSilenceMaxMs.store(0, std::memory_order_relaxed);
+        s.audioDropoutEvents.store(0, std::memory_order_relaxed);
+        s.audioDropoutInCutscene.store(0, std::memory_order_relaxed);
+        s.audioOutInDropout.store(false, std::memory_order_relaxed);
+        s.audioInSilenceReported.store(false, std::memory_order_relaxed);
+        s.audioLastOutPeak.store(0, std::memory_order_relaxed);
+        s.audioLastQueued.store(0, std::memory_order_relaxed);
+        s.audioLastPrimed.store(0, std::memory_order_relaxed);
+        s.audioLastMuted.store(0, std::memory_order_relaxed);
         s.esp07SkippedTotal.store(0, std::memory_order_relaxed);
         s.smokeFilteredTotal.store(0, std::memory_order_relaxed);
         s.anomalies.clear();
@@ -1388,6 +1465,8 @@ namespace godhand::deepprof
         if (!active())
             return;
         ProfilerState &s = state();
+        if (isVu1 && ns > 0u)
+            s.frameVu1Ns.fetch_add(ns, std::memory_order_relaxed);
         const uint64_t key = imageHash ^ (static_cast<uint64_t>(entryPc) * 0x9E3779B97F4A7C15ull) ^ (isVu1 ? 1ull : 0ull);
         size_t idx = static_cast<size_t>((key ^ (key >> 16)) & (LocalVuCache::kSlots - 1u));
         LocalVuEntry *target = nullptr;
@@ -1597,6 +1676,41 @@ namespace godhand::deepprof
         s.iopStepNs.fetch_add(ns, std::memory_order_relaxed);
     }
 
+    void recordIopJoinWait(uint64_t ns)
+    {
+        if (!active())
+            return;
+        ProfilerState &s = state();
+        s.iopJoinWaitCount.fetch_add(1u, std::memory_order_relaxed);
+        s.iopJoinWaitNs.fetch_add(ns, std::memory_order_relaxed);
+        s.frameIopJoinWaitNs.fetch_add(ns, std::memory_order_relaxed);
+        atomicMax(s.iopJoinWaitMaxNs, ns);
+    }
+
+    void recordCdvdRead(uint64_t ns, uint64_t bytes)
+    {
+        if (!active())
+            return;
+        ProfilerState &s = state();
+        s.cdvdReadCount.fetch_add(1u, std::memory_order_relaxed);
+        s.cdvdReadBytes.fetch_add(bytes, std::memory_order_relaxed);
+        s.cdvdReadNs.fetch_add(ns, std::memory_order_relaxed);
+        s.frameCdvdNs.fetch_add(ns, std::memory_order_relaxed);
+        atomicMax(s.cdvdReadMaxNs, ns);
+    }
+
+    void recordMcOp(uint32_t op, uint64_t ns)
+    {
+        (void)op;
+        if (!active())
+            return;
+        ProfilerState &s = state();
+        s.mcOpCount.fetch_add(1u, std::memory_order_relaxed);
+        s.mcOpNs.fetch_add(ns, std::memory_order_relaxed);
+        s.frameMcNs.fetch_add(ns, std::memory_order_relaxed);
+        atomicMax(s.mcOpMaxNs, ns);
+    }
+
     void recordAudioCallback(uint32_t frames, uint32_t fillPct, float rateRatio, uint64_t cbNs, bool underrun, bool overrun)
     {
         if (!active())
@@ -1639,8 +1753,20 @@ namespace godhand::deepprof
         ProfilerState &s = state();
         FrameRecord rec = inRec;
         rec.anomalyFlags |= s.frameAnomalyFlags.exchange(0u, std::memory_order_relaxed);
+        if (rec.rssMb == 0u)
+            rec.rssMb = s.rssLastMb;
+        if (rec.vu1Ms <= 0.0f)
+            rec.vu1Ms = static_cast<float>(s.frameVu1Ns.exchange(0u, std::memory_order_relaxed)) * 1e-6f;
+        rec.cdvdReadMs = static_cast<float>(s.frameCdvdNs.exchange(0u, std::memory_order_relaxed)) * 1e-6f;
+        rec.mcOpMs = static_cast<float>(s.frameMcNs.exchange(0u, std::memory_order_relaxed)) * 1e-6f;
+        rec.iopJoinWaitMs = static_cast<float>(s.frameIopJoinWaitNs.exchange(0u, std::memory_order_relaxed)) * 1e-6f;
         const size_t idx = s.frameHead.fetch_add(1u, std::memory_order_relaxed) % kFrameRingCap;
         s.frameRing[idx] = rec;
+        if (rec.frametimeMs >= 50.0f)
+        {
+            const size_t fidx = s.freezeHead.fetch_add(1u, std::memory_order_relaxed) % kFreezeRingCap;
+            s.freezeRing[fidx] = rec;
+        }
         s.totalFrames.fetch_add(1u, std::memory_order_relaxed);
 
         const int bucket = (rec.frametimeMs >= 1000.0f) ? 501
@@ -1958,28 +2084,35 @@ namespace godhand::deepprof
         const size_t count = std::min(head, kFrameRingCap);
         const size_t start = head - count;
 
-        // 1. Write frames.csv
-        if (std::FILE *f = std::fopen((dir / "frames.csv").string().c_str(), "w"))
-        {
-            std::fputs("frame,timestamp_ms,frametime_ms,present_ms,ee_work_ms,ee_idle_ms,host_wait_ms,raw_gif_ms,native_draw_ms,gpu_ms,vu1_ms,vu1_q,draw_calls,prims,render_passes,barriers,readbacks,tex_uploads,shader_compiles,shader_ms,esp07_skip,smoke_filt,audio_fill_pct,underruns,rss_mb,top_pc,top_sym,anomaly_flags\n", f);
-            for (size_t i = 0; i < count; ++i)
+        // 1. Write frames.csv & permanent freeze_frames.csv (>= 50 ms)
+        auto writeFrameCsv = [&](const std::filesystem::path &csvPath, const std::vector<FrameRecord> &ring, size_t ringCap, size_t ringHead) {
+            if (std::FILE *f = std::fopen(csvPath.string().c_str(), "w"))
             {
-                const FrameRecord &fr = s.frameRing[(start + i) % kFrameRingCap];
-                const double tsMs = (s.startNs > 0 && fr.timestampNs > static_cast<uint64_t>(s.startNs))
-                                        ? static_cast<double>(fr.timestampNs - static_cast<uint64_t>(s.startNs)) * 1e-6
-                                        : 0.0;
-                const std::string sym = resolveSymbol(syms, fr.topGuestPc);
-                std::fprintf(f,
-                             "%" PRIu64 ",%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,0x%08X,%s,0x%X\n",
-                             fr.frameNumber, tsMs, fr.frametimeMs, fr.presentMs, fr.eeWorkMs, fr.eeIdleMs,
-                             fr.hostWaitMs, fr.rawGifMs, fr.nativeDrawMs, fr.gpuMs, fr.vu1Ms,
-                             fr.vu1QueueDepth, fr.drawCalls, fr.prims, fr.renderPasses, fr.barriers,
-                             fr.readbacks, fr.textureUploads, fr.shaderCompiles, fr.shaderCompileMs,
-                             fr.esp07Skipped, fr.smokeFiltered, fr.audioFillPct, fr.audioUnderruns,
-                             fr.rssMb, fr.topGuestPc, sym.c_str(), fr.anomalyFlags);
+                const size_t rCount = std::min(ringHead, ringCap);
+                const size_t rStart = ringHead - rCount;
+                std::fputs("frame,timestamp_ms,frametime_ms,present_ms,ee_work_ms,ee_idle_ms,host_wait_ms,raw_gif_ms,native_draw_ms,gpu_ms,vu1_ms,vu1_q,draw_calls,prims,render_passes,barriers,readbacks,tex_uploads,shader_compiles,shader_ms,esp07_skip,smoke_filt,audio_fill_pct,underruns,rss_mb,cdvd_read_ms,mc_op_ms,iop_join_wait_ms,top_pc,top_sym,anomaly_flags\n", f);
+                for (size_t i = 0; i < rCount; ++i)
+                {
+                    const FrameRecord &fr = ring[(rStart + i) % ringCap];
+                    const double tsMs = (s.startNs > 0 && fr.timestampNs > static_cast<uint64_t>(s.startNs))
+                                            ? static_cast<double>(fr.timestampNs - static_cast<uint64_t>(s.startNs)) * 1e-6
+                                            : 0.0;
+                    const std::string sym = resolveSymbol(syms, fr.topGuestPc);
+                    std::fprintf(f,
+                                 "%" PRIu64 ",%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%.2f,%.2f,%.2f,0x%08X,%s,0x%X\n",
+                                 fr.frameNumber, tsMs, fr.frametimeMs, fr.presentMs, fr.eeWorkMs, fr.eeIdleMs,
+                                 fr.hostWaitMs, fr.rawGifMs, fr.nativeDrawMs, fr.gpuMs, fr.vu1Ms,
+                                 fr.vu1QueueDepth, fr.drawCalls, fr.prims, fr.renderPasses, fr.barriers,
+                                 fr.readbacks, fr.textureUploads, fr.shaderCompiles, fr.shaderCompileMs,
+                                 fr.esp07Skipped, fr.smokeFiltered, fr.audioFillPct, fr.audioUnderruns,
+                                 fr.rssMb, fr.cdvdReadMs, fr.mcOpMs, fr.iopJoinWaitMs,
+                                 fr.topGuestPc, sym.c_str(), fr.anomalyFlags);
+                }
+                std::fclose(f);
             }
-            std::fclose(f);
-        }
+        };
+        writeFrameCsv(dir / "frames.csv", s.frameRing, kFrameRingCap, head);
+        writeFrameCsv(dir / "freeze_frames.csv", s.freezeRing, kFreezeRingCap, s.freezeHead.load(std::memory_order_acquire));
 
         // 2. Write missing_items.txt
         if (std::FILE *f = std::fopen((dir / "missing_items.txt").string().c_str(), "w"))
@@ -2055,8 +2188,14 @@ namespace godhand::deepprof
                          : (avgGpuMs > avgMs * 0.85) ? "GPU-bound or near GPU limit"
                                                      : "CPU-bound / pacing-limited");
             std::fprintf(f, "- **Total Host Waits:** `%.1f ms` across session\n", static_cast<double>(totalHostWaitNs) * 1e-6);
-            std::fprintf(f, "- **Anomalies Recorded:** `%" PRIu64 "` total (`%zu` retained) | Missing EE funcs: `%zu` | Uncompiled VU: `%zu`\n\n",
+            std::fprintf(f, "- **Anomalies Recorded:** `%" PRIu64 "` total (`%zu` retained) | Missing EE funcs: `%zu` | Uncompiled VU: `%zu`\n",
                          s.totalAnomalyEvents.load(), anomVec.size(), missingVec.size(), uncompVuVec.size());
+            {
+                uint64_t skipCnt = 0, missRegs = 0, missWork = 0, missPrev = 0, missFps60 = 0;
+                godhand_gs_get_idle_skip_stats(&skipCnt, &missRegs, &missWork, &missPrev, &missFps60);
+                std::fprintf(f, "- **30 FPS Idle-VBlank Skip:** skipped=`%" PRIu64 "` | miss_regs=`%" PRIu64 "` | miss_work=`%" PRIu64 "` | miss_prev=`%" PRIu64 "` | miss_fps60=`%" PRIu64 "`\n\n",
+                             skipCnt, missRegs, missWork, missPrev, missFps60);
+            }
 
             // Threads
             std::fputs("## Per-Thread CPU Usage & Context Switches\n| Thread | TID | Avg% (ticks) | Peak% | Core | State | Vol Ctxt | NonVol Ctxt |\n|---|---:|---:|---:|---:|---|---:|---:|\n", f);
@@ -2201,12 +2340,28 @@ namespace godhand::deepprof
             std::fputs("## IOP & Audio (SPU2 / Oboe)\n", f);
             std::fprintf(f, "- **IOP R3000A Interpreter:** `%" PRIu64 "` steps (`%.2f ms`) | Modules loaded: `%zu` | Missing imports: `%zu`\n",
                          s.iopSteps.load(), static_cast<double>(s.iopStepNs.load()) * 1e-6, iopMods.size(), iopMiss.size());
-            std::fprintf(f, "- **Audio Callbacks:** `%" PRIu64 "` | Avg cb: `%.1f us` | Max cb: `%.1f us` | Fill min/avg/max: `%.0f%%/%.0f%%/%.0f%%` | Rate min/max: `%.3f/%.3f` | Underruns: `%" PRIu64 "` | Overruns: `%" PRIu64 "`\n\n",
+            std::fprintf(f, "- **IOP Join / Host I/O:** join_wait=`%" PRIu64 "` (`%.2f ms`, max `%.3f ms`) | cdvd_read=`%" PRIu64 "` (`%.2f MB`, `%.2f ms`, max `%.3f ms`) | mc_ops=`%" PRIu64 "` (`%.2f ms`, max `%.3f ms`)\n",
+                         s.iopJoinWaitCount.load(), static_cast<double>(s.iopJoinWaitNs.load()) * 1e-6,
+                         static_cast<double>(s.iopJoinWaitMaxNs.load()) * 1e-6,
+                         s.cdvdReadCount.load(), static_cast<double>(s.cdvdReadBytes.load()) / (1024.0 * 1024.0),
+                         static_cast<double>(s.cdvdReadNs.load()) * 1e-6, static_cast<double>(s.cdvdReadMaxNs.load()) * 1e-6,
+                         s.mcOpCount.load(), static_cast<double>(s.mcOpNs.load()) * 1e-6,
+                         static_cast<double>(s.mcOpMaxNs.load()) * 1e-6);
+            std::fprintf(f, "- **Audio Callbacks:** `%" PRIu64 "` | Avg cb: `%.1f us` | Max cb: `%.1f us` | Fill min/avg/max: `%.0f%%/%.0f%%/%.0f%%` | Rate min/max: `%.3f/%.3f` | Underruns: `%" PRIu64 "` | Overruns: `%" PRIu64 "`\n",
                          acb, acb ? (static_cast<double>(s.audioTotalNs.load()) * 1e-3 / acb) : 0.0,
                          static_cast<double>(s.audioMaxNs.load()) * 1e-3,
                          s.audioFillMin.load(), acb ? (s.audioFillSum / acb) : 0.0, s.audioFillMax.load(),
                          s.audioRatioMin.load() > 5.0f ? 0.0f : s.audioRatioMin.load(), s.audioRatioMax.load(),
                          s.audioUnderruns.load(), s.audioOverruns.load());
+            std::fprintf(f, "- **Audio Dropouts / Cutscene Audio:** submits=`%" PRIu64 "` (zero_peak=`%" PRIu64 "`) | submit_gaps>=150ms=`%" PRIu64 "` (max_gap=`%" PRIu64 " ms`) | in_silence_max=`%" PRIu64 " ms` | out_silence_max=`%" PRIu64 " ms` | dropouts>=500ms=`%" PRIu64 "` (in_cutscene=`%" PRIu64 "`) | last_state: muted=%d primed=%d queued=%u peak=%u vol=%.2f/%.2f/%.2f/%.2f\n\n",
+                         s.audioSubmits.load(), s.audioSubmitZeroPeak.load(),
+                         s.audioSubmitGaps150ms.load(), s.audioSubmitMaxGapMs.load(),
+                         s.audioInSilenceMaxMs.load(), s.audioOutSilenceMaxMs.load(),
+                         s.audioDropoutEvents.load(), s.audioDropoutInCutscene.load(),
+                         s.audioLastMuted.load(), s.audioLastPrimed.load(),
+                         s.audioLastQueued.load(), s.audioLastOutPeak.load(),
+                         s.audioLastMaster.load(), s.audioLastBgm.load(),
+                         s.audioLastVoice.load(), s.audioLastSfx.load());
 
             // GS / GPU / Shaders Snapshot
             std::fputs("## GS / GPU / Shaders / Render-Pass Snapshot\n```json\n", f);
@@ -2253,6 +2408,13 @@ namespace godhand::deepprof
                          rssStart, rssLast, rssPeak, minflt, majflt);
             std::fprintf(f, "  \"hook_savings\": {\"esp07_skipped\": %" PRIu64 ", \"smoke_filtered\": %" PRIu64 "},\n",
                          s.esp07SkippedTotal.load(), s.smokeFilteredTotal.load());
+            std::fprintf(f, "  \"iop_io\": {\"join_wait_cnt\": %" PRIu64 ", \"join_wait_ms\": %.3f, \"join_wait_max_ms\": %.3f, \"cdvd_read_cnt\": %" PRIu64 ", \"cdvd_read_bytes\": %" PRIu64 ", \"cdvd_read_ms\": %.3f, \"cdvd_read_max_ms\": %.3f, \"mc_op_cnt\": %" PRIu64 ", \"mc_op_ms\": %.3f, \"mc_op_max_ms\": %.3f},\n",
+                         s.iopJoinWaitCount.load(), static_cast<double>(s.iopJoinWaitNs.load()) * 1e-6,
+                         static_cast<double>(s.iopJoinWaitMaxNs.load()) * 1e-6,
+                         s.cdvdReadCount.load(), s.cdvdReadBytes.load(),
+                         static_cast<double>(s.cdvdReadNs.load()) * 1e-6, static_cast<double>(s.cdvdReadMaxNs.load()) * 1e-6,
+                         s.mcOpCount.load(), static_cast<double>(s.mcOpNs.load()) * 1e-6,
+                         static_cast<double>(s.mcOpMaxNs.load()) * 1e-6);
             std::fputs("  \"device\": ", f);
             std::fputs(deviceInfoJson && deviceInfoJson[0] ? deviceInfoJson : "{}", f);
             std::fputs(",\n  \"gs\": ", f);
@@ -2318,10 +2480,15 @@ namespace godhand::deepprof
         copyFileIfPresent(spikeLogPath, dir / "session_spikes.log");
         copyFileIfPresent(crashLogPath, dir / "crash_log.txt");
         copyFileIfPresent(logcatPath, dir / "logcat.txt");
-        // 5b. Write in-app circular engine_log.txt (never scrolls out of logcat)
+        // 5b. Write persistent boot lines + in-app circular engine_log.txt (never wraps out of logcat)
         if (std::FILE *ef = std::fopen((dir / "engine_log.txt").string().c_str(), "w"))
         {
             std::lock_guard<std::mutex> lk(s.eventMutex);
+            for (const std::string &ln : s.bootLogLines)
+            {
+                std::fwrite(ln.data(), 1, ln.size(), ef);
+                std::fputc('\n', ef);
+            }
             const size_t n = s.engineLogRing.size();
             const size_t base = (n < 1000u) ? 0u : s.engineLogHead;
             for (size_t i = 0; i < n; ++i)
@@ -2420,6 +2587,148 @@ void godhand_deep_prof_record_iop_missing_import(const char *modName, uint32_t n
 void godhand_deep_prof_record_iop_steps(uint64_t steps, uint64_t ns)
 {
     godhand::deepprof::recordIopStepBatch(steps, ns);
+}
+
+extern "C" void kamite_spu2_log_cutscene_snapshot(const char *reason);
+
+int godhand_deep_prof_is_active()
+{
+    return godhand::deepprof::active() ? 1 : 0;
+}
+
+void godhand_deep_prof_log_note(const char *line)
+{
+    if (!line || !*line)
+        return;
+    auto &s = godhand::deepprof::state();
+    constexpr size_t kBootCap = 64u;
+    constexpr size_t kEngineLogCap = 1000u;
+    char lbuf[384];
+    const int64_t relMs = (s.startNs > 0) ? ((godhand::deepprof::nowNs() - s.startNs) / 1000000LL) : 0;
+    std::snprintf(lbuf, sizeof(lbuf), "[%.2fs NOTE] %s", static_cast<double>(relMs) * 1e-3, line);
+    std::lock_guard<std::mutex> lk(s.eventMutex);
+    if (s.bootLogLines.size() < kBootCap &&
+        (std::strstr(line, "preTransform") != nullptr || std::strstr(line, "[native-audio]") != nullptr))
+    {
+        s.bootLogLines.emplace_back(lbuf);
+    }
+    if (s.engineLogRing.size() < kEngineLogCap)
+        s.engineLogRing.emplace_back(lbuf);
+    else
+    {
+        s.engineLogRing[s.engineLogHead] = lbuf;
+        s.engineLogHead = (s.engineLogHead + 1u) % kEngineLogCap;
+    }
+}
+
+void godhand_deep_prof_set_in_cutscene(int inCutscene)
+{
+    auto &s = godhand::deepprof::state();
+    s.inCutscene.store(inCutscene ? 1 : 0, std::memory_order_relaxed);
+    if (!godhand::deepprof::active())
+        return;
+    kamite_spu2_log_cutscene_snapshot(inCutscene ? "cutscene_enter" : "cutscene_exit");
+    godhand::deepprof::recordAnomaly(
+        godhand::deepprof::kSevInfo,
+        godhand::deepprof::kAnomNote,
+        inCutscene ? 1u : 0u,
+        0u,
+        inCutscene ? "CUTSCENE_ENTER (kEvent=1)" : "CUTSCENE_EXIT (kEvent=0)");
+}
+
+void godhand_deep_prof_record_audio_submit(uint32_t frames, uint32_t peakAbs, uint64_t gapMs, uint32_t queuedSamples)
+{
+    if (!godhand::deepprof::active())
+        return;
+    auto &s = godhand::deepprof::state();
+    s.audioSubmits.fetch_add(1u, std::memory_order_relaxed);
+    s.audioLastQueued.store(queuedSamples, std::memory_order_relaxed);
+    godhand::deepprof::atomicMax(s.audioSubmitMaxGapMs, gapMs);
+    const int cs = s.inCutscene.load(std::memory_order_relaxed);
+    if (gapMs >= 150u)
+    {
+        s.audioSubmitGaps150ms.fetch_add(1u, std::memory_order_relaxed);
+        char detail[160];
+        std::snprintf(detail, sizeof(detail),
+                      "AUDIO_SUBMIT_GAP %llums cutscene=%d queued=%u (SPU2/CRI stopped feeding PCM)",
+                      static_cast<unsigned long long>(gapMs), cs, queuedSamples);
+        godhand::deepprof::recordAnomaly(godhand::deepprof::kSevWarn, godhand::deepprof::kAnomAudioUnderrun,
+                                         static_cast<uint32_t>(gapMs), queuedSamples, detail);
+    }
+    if (peakAbs <= 1u)
+    {
+        s.audioSubmitZeroPeak.fetch_add(1u, std::memory_order_relaxed);
+        const uint64_t silFrames = s.audioInSilenceFrames.fetch_add(frames, std::memory_order_relaxed) + frames;
+        const uint64_t silMs = silFrames / 48u;
+        godhand::deepprof::atomicMax(s.audioInSilenceMaxMs, silMs);
+        if (silMs >= 500u && !s.audioInSilenceReported.exchange(true, std::memory_order_acq_rel))
+        {
+            if (cs != 0)
+                kamite_spu2_log_cutscene_snapshot("cutscene_producer_silence");
+            char detail[160];
+            std::snprintf(detail, sizeof(detail),
+                          "AUDIO_PRODUCER_SILENCE >=%llums cutscene=%d queued=%u (SPU2/CRI outputting zeros)",
+                          static_cast<unsigned long long>(silMs), cs, queuedSamples);
+            godhand::deepprof::recordAnomaly(godhand::deepprof::kSevWarn, godhand::deepprof::kAnomNote,
+                                             static_cast<uint32_t>(silMs), queuedSamples, detail);
+        }
+    }
+    else
+    {
+        s.audioInSilenceFrames.store(0u, std::memory_order_relaxed);
+        s.audioInSilenceReported.store(false, std::memory_order_relaxed);
+    }
+}
+
+void godhand_deep_prof_record_audio_output_state(
+    uint32_t frames, uint32_t peakAbs, uint32_t queuedSamples,
+    int primed, int muted, float master, float bgm, float voice, float sfx)
+{
+    if (!godhand::deepprof::active())
+        return;
+    auto &s = godhand::deepprof::state();
+    s.audioLastOutPeak.store(peakAbs, std::memory_order_relaxed);
+    s.audioLastQueued.store(queuedSamples, std::memory_order_relaxed);
+    s.audioLastPrimed.store(primed, std::memory_order_relaxed);
+    s.audioLastMuted.store(muted, std::memory_order_relaxed);
+    s.audioLastMaster.store(master, std::memory_order_relaxed);
+    s.audioLastBgm.store(bgm, std::memory_order_relaxed);
+    s.audioLastVoice.store(voice, std::memory_order_relaxed);
+    s.audioLastSfx.store(sfx, std::memory_order_relaxed);
+    const int cs = s.inCutscene.load(std::memory_order_relaxed);
+    if (peakAbs <= 1u)
+    {
+        const uint64_t silFrames = s.audioOutSilenceFrames.fetch_add(frames, std::memory_order_relaxed) + frames;
+        const uint64_t silMs = silFrames / 48u;
+        godhand::deepprof::atomicMax(s.audioOutSilenceMaxMs, silMs);
+        if (silMs >= 500u && !s.audioOutInDropout.exchange(true, std::memory_order_acq_rel))
+        {
+            s.audioDropoutEvents.fetch_add(1u, std::memory_order_relaxed);
+            if (cs != 0)
+                s.audioDropoutInCutscene.fetch_add(1u, std::memory_order_relaxed);
+            char detail[200];
+            std::snprintf(detail, sizeof(detail),
+                          "AUDIO_DROPOUT_START >=%llums cutscene=%d muted=%d primed=%d queued=%u vol=%.2f/%.2f/%.2f/%.2f",
+                          static_cast<unsigned long long>(silMs), cs, muted, primed, queuedSamples,
+                          master, bgm, voice, sfx);
+            godhand::deepprof::recordAnomaly(godhand::deepprof::kSevWarn, godhand::deepprof::kAnomNote,
+                                             static_cast<uint32_t>(silMs), queuedSamples, detail);
+        }
+    }
+    else
+    {
+        const uint64_t prevFrames = s.audioOutSilenceFrames.exchange(0u, std::memory_order_relaxed);
+        if (s.audioOutInDropout.exchange(false, std::memory_order_acq_rel))
+        {
+            const uint64_t durMs = prevFrames / 48u;
+            char detail[160];
+            std::snprintf(detail, sizeof(detail),
+                          "AUDIO_DROPOUT_END dur=%llums cutscene=%d queued=%u peak=%u",
+                          static_cast<unsigned long long>(durMs), cs, queuedSamples, peakAbs);
+            godhand::deepprof::recordAnomaly(godhand::deepprof::kSevInfo, godhand::deepprof::kAnomNote,
+                                             static_cast<uint32_t>(durMs), queuedSamples, detail);
+        }
+    }
 }
 
 } // extern "C"

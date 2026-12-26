@@ -871,6 +871,7 @@ namespace
 	{
 		if (const auto it = s.pipes.find(k.key); it != s.pipes.end())
 			return it->second;
+		const auto pipeT0 = std::chrono::steady_clock::now();
 		GSDeviceVK* const dev = s.dev;
 		const VkDevice vd = dev->GetDevice();
 		char defs[512];
@@ -945,6 +946,10 @@ namespace
 		if (fs != VK_NULL_HANDLE)
 			vkDestroyShaderModule(vd, fs, nullptr);
 		s.pipes.emplace(k.key, pipe);
+		const double pipeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipeT0).count();
+		if (pipeMs >= 2.0)
+			Console.Warning("NativeRenderVK: pipeline miss key=0x%016llx compiled in %.2f ms",
+				static_cast<unsigned long long>(k.key), pipeMs);
 		return pipe;
 	}
 

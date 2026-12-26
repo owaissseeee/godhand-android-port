@@ -34,6 +34,7 @@ class SettingsDialog(
     private val isMidGame: Boolean = false,
     private val onEditControlsRequested: (() -> Unit)? = null,
     private val onImportSaveRequested: (() -> Unit)? = null,
+    private val onImportQuickSaveRequested: (() -> Unit)? = null,
     private val onPickTextureFolderRequested: (() -> Unit)? = null,
     private val onSaveStateRequested: ((slot: Int) -> Unit)? = null,
     private val onLoadStateRequested: ((slot: Int) -> Unit)? = null,
@@ -591,6 +592,24 @@ class SettingsDialog(
             if (isMidGame) {
                 NativeBridge.setGraphicsOption("fxaa", if (enabled) "1" else "0")
             }
+            if (enabled && settings.casModeIdx != 0 && settings.resolutionIdx >= 2) {
+                Toast.makeText(
+                    context,
+                    "Warning: FXAA + CAS both active at high resolution adds 2 fullscreen passes and extra heat.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            buildTabContent()
+        }
+
+        if (settings.fxaaEnabled && settings.casModeIdx != 0 && settings.resolutionIdx >= 2) {
+            val warnTv = TextView(context).apply {
+                text = "⚠ FXAA + CAS are both active at ≥2x resolution (2 extra fullscreen passes/frame). Disable one if the phone heats up."
+                textSize = 10.5f
+                setTextColor(0xFFFBBF24.toInt())
+                setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
+            }
+            contentContainer.addView(warnTv)
         }
 
         addSpinnerRow(
@@ -1088,7 +1107,7 @@ class SettingsDialog(
                 val stage = parts.getOrNull(1) ?: "Stage 1-1"
                 val hp = parts.getOrNull(2) ?: "100"
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
-                text = "Location: $stage • Gene HP: $hp%\nTimestamp: $dateStr\nStorage: state_slot_$activeSlot.ghstate (~36 MB)"
+                text = "Location: $stage • Gene HP: $hp%\nTimestamp: $dateStr\nStorage: state_slot_$activeSlot.state (~36 MB)"
             } else {
                 text = "No save state stored in Slot $activeSlot.\nUse 'SAVE TO SLOT $activeSlot' or press Select + L1 in-game."
             }
@@ -1137,6 +1156,72 @@ class SettingsDialog(
         stateActionsRow.addView(btnSaveState, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(0, 0, 6.dpToPx(), 0) })
         stateActionsRow.addView(btnLoadState, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(6.dpToPx(), 0, 0, 0) })
         contentContainer.addView(stateActionsRow)
+
+        // Quick Save Export / Import / Clear Row
+        val stateManageRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 10.dpToPx())
+        }
+        val btnExportQuick = Button(context).apply {
+            text = "EXPORT STATES"
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener {
+                Toast.makeText(context, "Exporting quick save states...", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val (ok, result) = SaveManager.exportQuickSavesToZip(context)
+                    post {
+                        if (ok) {
+                            val file = File(result)
+                            Toast.makeText(context, "Exported: ${file.name}\nCopied to Downloads/GodHand_Saves!", Toast.LENGTH_LONG).show()
+                            SaveManager.shareSaveZip(context, file)
+                            if (activeTab == 3) buildTabContent()
+                        } else {
+                            Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+        val btnImportQuick = Button(context).apply {
+            text = "IMPORT STATE"
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFFDE047.toInt())
+            setOnClickListener {
+                if (onImportQuickSaveRequested != null) {
+                    onImportQuickSaveRequested.invoke()
+                } else {
+                    Toast.makeText(context, "Quick save import is unavailable here.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val btnClearQuick = Button(context).apply {
+            text = "CLEAR STATES"
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFF87171.toInt())
+            setOnClickListener {
+                android.app.AlertDialog.Builder(context)
+                    .setTitle("Clear Quick Saves & Loads?")
+                    .setMessage("This will delete all saved quick state slots (state_slot_1..5.state). Your PS2 memory card save will not be touched.")
+                    .setPositiveButton("Clear All") { _, _ ->
+                        val (_, msg) = SaveManager.clearQuickSaves(context)
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        buildTabContent()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        stateManageRow.addView(btnExportQuick, LinearLayout.LayoutParams(0, 38.dpToPx(), 1f).apply { setMargins(0, 0, 3.dpToPx(), 0) })
+        stateManageRow.addView(btnImportQuick, LinearLayout.LayoutParams(0, 38.dpToPx(), 1f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
+        stateManageRow.addView(btnClearQuick, LinearLayout.LayoutParams(0, 38.dpToPx(), 1f).apply { setMargins(3.dpToPx(), 0, 0, 0) })
+        contentContainer.addView(stateManageRow)
 
         addSectionHeader("PS2 MEMORY CARD STATUS")
 
@@ -1214,6 +1299,32 @@ class SettingsDialog(
         btnRow.addView(btnExport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
         btnRow.addView(btnImport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(4.dpToPx(), 0, 0, 0) })
         contentContainer.addView(btnRow)
+
+        val btnClearCurrentSave = Button(context).apply {
+            text = "🗑 CLEAR CURRENT SAVE"
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            setTextColor(0xFFF87171.toInt())
+            setOnClickListener {
+                android.app.AlertDialog.Builder(context)
+                    .setTitle("Clear Current PS2 Save?")
+                    .setMessage("This will permanently delete the active God Hand save folder and any stray .ps2 files in app storage. Back up first with EXPORT SAVE if needed.")
+                    .setPositiveButton("Clear Save") { _, _ ->
+                        val (_, msg) = SaveManager.clearCurrentSave(context)
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        buildTabContent()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        contentContainer.addView(
+            btnClearCurrentSave,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()).apply {
+                setMargins(0, 0, 0, 10.dpToPx())
+            }
+        )
 
         addSectionHeader("LOCAL SAVE SNAPSHOTS (INSTANT RESTORE)")
         val backups = SaveManager.listLocalBackups(context)
@@ -1906,6 +2017,16 @@ class SettingsDialog(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
         contentContainer.addView(btnRow)
+
+        addSectionHeader("CUTSCENE VOICE A/B (TEMPORARY)")
+        addSwitchRow(
+            "Disable Native IOP Audio HLE (Relaunch Test)",
+            "Off = native audio HLE on (default). Turn On, fully relaunch the game, and replay the silent cutscene to test if native CRI/snddrv HLE drops voice.",
+            settings.devDisableNativeAudioHle
+        ) { enabled ->
+            settings.devDisableNativeAudioHle = enabled
+            try { NativeBridge.setDisableNativeAudioHle(enabled) } catch (_: Throwable) {}
+        }
     }
 
     // ==========================================

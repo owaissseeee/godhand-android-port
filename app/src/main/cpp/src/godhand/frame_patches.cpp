@@ -119,6 +119,9 @@ void ps2xSetPatchFlag(const char *name, bool enabled)
         g_ps2xPatchFlags.fetch_and(~mask, std::memory_order_relaxed);
 }
 
+extern "C" void godhand_set_active_fps60(int active);
+extern "C" void godhand_deep_prof_set_in_cutscene(int inCutscene);
+
 namespace kamite
 {
     std::atomic<bool> g_isFps60Active{false};
@@ -136,6 +139,9 @@ PS2Runtime::RecompiledFunction ps2xHostHook(const char *name)
     const auto it = g_hostHooks.find(name ? name : "");
     return it == g_hostHooks.end() ? nullptr : it->second;
 }
+
+extern "C" void godhand_set_active_fps60(int active);
+extern "C" void godhand_deep_prof_set_in_cutscene(int inCutscene);
 
 namespace kamite
 {
@@ -459,6 +465,7 @@ namespace kamite
                 return;
             g_fps60 = on;
             kamite::g_isFps60Active.store(on, std::memory_order_relaxed);
+            godhand_set_active_fps60(on ? 1 : 0);
             ps2xSetPatchFlag("fps60", on);
             // ps2x::asyncvif::setVu1TimingScale(on ? 0.5 : 1.0);
             applyRoulettePeriod();
@@ -1496,6 +1503,12 @@ namespace kamite
                 uint32_t sta = 0;
                 std::memcpy(&sta, &ram8(rdram, game::GameWork::address(game::GameWork::kFlags5E4)), sizeof(sta));
                 const bool cutscene = (sta & game::Sta::kEvent) != 0u;
+                static bool s_prevCutscene = false;
+                if (cutscene != s_prevCutscene)
+                {
+                    s_prevCutscene = cutscene;
+                    godhand_deep_prof_set_in_cutscene(cutscene ? 1 : 0);
+                }
                 const bool want = g_fps60User && !cutscene;
                 if (want != g_fps60)
                     setFps60(want, cutscene ? " (cutscene: the game's own 30 FPS wait)" : (g_fps60User ? " (cutscene over)" : ""));
@@ -2139,6 +2152,7 @@ namespace kamite
         g_fps60User = is60;
         g_fps60Shown.store(is60);
         kamite::g_isFps60Active.store(is60, std::memory_order_relaxed);
+        godhand_set_active_fps60(is60 ? 1 : 0);
         ps2xSetPatchFlag("fps60", is60);
         g_l3Dash = false; // Disable single-press L3 dash (keep original analog controls)
         ps2xRegisterHostHook("km_frame_start", &frameStartInternal);
