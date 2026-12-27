@@ -858,6 +858,20 @@ extern "C" PCSX2GS_EXPORT void pcsx2gs_get_idle_skip_stats(
     if (missFps60) *missFps60 = g_idleSkipMissFps60.load(std::memory_order_relaxed);
 }
 
+#if defined(__ANDROID__)
+extern "C" uint32_t vkswapchain_get_pretransform_info(char *buf, uint32_t size);
+#endif
+extern "C" PCSX2GS_EXPORT uint32_t pcsx2gs_get_pretransform_info(char *buf, uint32_t size)
+{
+#if defined(__ANDROID__)
+    return vkswapchain_get_pretransform_info(buf, size);
+#else
+    (void)buf;
+    (void)size;
+    return 0u;
+#endif
+}
+
 extern "C" PCSX2GS_EXPORT void pcsx2gs_set_texture_folder(const char *dir)
 {
     {

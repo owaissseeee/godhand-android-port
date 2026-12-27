@@ -1552,16 +1552,18 @@ extern "C" void kamite_spu2_log_cutscene_snapshot(const char *reason)
     const auto r = [&](uint32_t off) -> unsigned { return s.peek16(kamite::audio::Spu2::kBase + off); };
     constexpr uint32_t s0 = 0x760u, s1 = 0x788u, stride = 0x400u;
     const double t = static_cast<double>(s_diagCycle.load(std::memory_order_relaxed)) / (768.0 * 48000.0);
-    char nbuf[320];
+    char nbuf[360];
     std::snprintf(nbuf, sizeof(nbuf),
                   "[spu2-cs] %s t=%.3f s ATTR=%04x/%04x MMIX=%04x/%04x MVOL=%04x,%04x/%04x,%04x "
-                  "EVOL=%04x,%04x/%04x,%04x AVOL1=%04x,%04x BVOL1=%04x,%04x ADMA=%u/%u "
+                  "EVOL=%04x,%04x/%04x,%04x AVOL1=%04x,%04x BVOL1=%04x,%04x ENDX=%06x/%06x ADMA=%u/%u "
                   "a0=(st=%u adr=%06x pos=%llu/%llu) a1=(st=%u adr=%06x pos=%llu/%llu)",
                   reason ? reason : "?", t,
                   r(0x19Au), r(stride + 0x19Au), r(0x198u), r(stride + 0x198u),
                   r(s0), r(s0 + 2u), r(s1), r(s1 + 2u),
                   r(s0 + 4u), r(s0 + 6u), r(s1 + 4u), r(s1 + 6u),
                   r(s1 + 8u), r(s1 + 10u), r(s1 + 12u), r(s1 + 14u),
+                  (r(0x340u) | (r(0x342u) << 16u)) & 0xFFFFFFu,
+                  (r(stride + 0x340u) | (r(stride + 0x342u) << 16u)) & 0xFFFFFFu,
                   s.autoDma(0u) ? 1u : 0u, s.autoDma(1u) ? 1u : 0u,
                   s_diagAdmaStarted[0].load(std::memory_order_relaxed),
                   s_diagAdmaAddr[0].load(std::memory_order_relaxed),

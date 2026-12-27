@@ -226,6 +226,24 @@ void ps2xWakeEeForGsInterrupt() noexcept
     cv->notify_one();
 }
 
+namespace
+{
+    std::atomic<uint32_t> g_cheapGuestThreadId{0u};
+    int g_cheapGuestDepth = 0;
+}
+
+extern "C" void ps2x_ee_begin_cheap_guest_work() noexcept
+{
+    if (g_cheapGuestDepth++ == 0)
+        g_cheapGuestThreadId.store(g_perfCurrentEeThreadId.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+extern "C" void ps2x_ee_end_cheap_guest_work() noexcept
+{
+    if (g_cheapGuestDepth > 0 && --g_cheapGuestDepth == 0)
+        g_cheapGuestThreadId.store(0u, std::memory_order_relaxed);
+}
+
 #include <algorithm>
 #include <cassert>
 #include <cstdarg>
@@ -263,7 +281,7 @@ namespace
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     constexpr uint64_t kAlarmTickMicroseconds = 64u;
     constexpr uint32_t kDebugPublishDispatchInterval = 4096u;
-    constexpr int kMaxVBlankCatchUpFields = 2;
+    constexpr int kMaxVBlankCatchUpFields = 1;
     constexpr uint64_t kHostPacingCheckCycles = 65536u;
     // Guest function dispatches so far, and the count at the last host catch-up: a catch-up that is followed by no
     // guest execution means pacing is starving the guest (e.g. a busy IOP eats each skipped field in real time).
@@ -895,8 +913,12 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
         const char *inlineValue = std::getenv("PS2X_EE_INLINE_CHECKPOINT");
         g_inlineCheckpoint = !(inlineValue && *inlineValue == '0');
     }
-    const uint64_t charge = std::max<uint64_t>(1u, cycles);
-    if (g_deferCycles != 0 && m_eeCycle + g_ps2xEeDeferred + charge < g_deferUntil &&
+    uint64_t charge = std::max<uint64_t>(1u, cycles);
+    const uint32_t cheapTid = g_cheapGuestThreadId.load(std::memory_order_relaxed);
+    const bool inCheapWork = (cheapTid != 0u && cheapTid == m_currentThreadId);
+    if (inCheapWork)
+        charge = std::max<uint64_t>(1u, charge >> 4u);
+    if (!inCheapWork && g_deferCycles != 0 && m_eeCycle + g_ps2xEeDeferred + charge < g_deferUntil &&
         !m_checkpointPending.load(std::memory_order_acquire) && !m_stopRequested.load(std::memory_order_acquire))
     {
         g_ps2xEeDeferred += charge;

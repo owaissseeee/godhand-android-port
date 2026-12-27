@@ -56,4 +56,9 @@ public:
     virtual void NativeDrawBegin(const NativeDraw &draw) {}
     virtual void NativeDrawRaw(const uint8_t *side, uint32_t bytes, const NativeDraw &draw) { (void)side; (void)bytes; NativeDrawBegin(draw); }
     virtual void NativeDrawEnd() {}
+    virtual void NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
+    {
+        NativeDrawRaw(side, bytes, draw);
+        NativeDrawEnd();
+    }
 };

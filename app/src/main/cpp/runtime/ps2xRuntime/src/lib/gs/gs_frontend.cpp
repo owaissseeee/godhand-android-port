@@ -1057,8 +1057,7 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
                                                static_cast<uint32_t>((tagLo >> 60) & 0xFu));
                 if (((tagLo >> 46) & 1u) != 0u)
                     writeRegisterUnlocked(GS_REG_PRIM, (tagLo >> 47) & 0x7FF);
-                m_backend->NativeDrawRaw(data, side, draw);
-                m_backend->NativeDrawEnd();
+                m_backend->NativeDrawAlone(data, side, draw);
                 m_backend->Flush();
                 return;
             }

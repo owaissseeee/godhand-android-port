@@ -214,16 +214,35 @@ void main()
 #elif defined(SCR_GLOW_PICK) // A the picture -> 128 x 112: where its alpha (times Value.x: 0..255) is over Value.y, times alpha / 128
 	const vec2 scale = Picture.xy / vec2(512.0f, 448.0f);
 	const vec2 middle = vec2(at) * vec2(512.0f / 127.0f, 4.0f) + 0.5f;
-	vec3 sum = vec3(0.0f);
+	const ivec2 maxp = ivec2(Picture.xy) - 1;
+	// Deduplicate repeated texels at render scales <= 2x: compute each unique column/row fetch once with exact multiplicity.
+	int xs[8]; int xw[8]; int nx = 0;
+	for (int x = 0; x < 8; x++)
+	{
+		const int px = clamp(Pixel((middle + (vec2(x, 0) - 3.5f) * 0.5f) * scale, ivec2(x, 0), 8).x, 0, maxp.x);
+		if (nx > 0 && xs[nx - 1] == px) xw[nx - 1]++;
+		else { xs[nx] = px; xw[nx] = 1; nx++; }
+	}
+	int ys[8]; int yw[8]; int ny = 0;
 	for (int y = 0; y < 8; y++)
-		for (int x = 0; x < 8; x++)
+	{
+		const int py = clamp(Pixel((middle + (vec2(0, y) - 3.5f) * 0.5f) * scale, ivec2(0, y), 8).y, 0, maxp.y);
+		if (ny > 0 && ys[ny - 1] == py) yw[ny - 1]++;
+		else { ys[ny] = py; yw[ny] = 1; ny++; }
+	}
+	vec3 sum = vec3(0.0f);
+	for (int j = 0; j < ny; j++)
+	{
+		vec3 rowSum = vec3(0.0f);
+		for (int i = 0; i < nx; i++)
 		{
-			const ivec2 p = clamp(Pixel((middle + (vec2(x, y) - 3.5f) * 0.5f) * scale, ivec2(x, y), 8), ivec2(0), ivec2(Picture.xy) - 1);
-			const vec4 c = texelFetch(A, p, 0);
+			const vec4 c = texelFetch(A, ivec2(xs[i], ys[j]), 0);
 			const float a = c.a * Value.x;
 			if (a > Value.y + 0.5f)
-				sum += min(c.rgb * (a / 128.0f), vec3(1.0f));
+				rowSum += min(c.rgb * (a / 128.0f), vec3(1.0f)) * float(xw[i]);
 		}
+		sum += rowSum * float(yw[j]);
+	}
 	o = vec4(sum / 64.0f, 0.0f);
 
 #elif defined(SCR_GLOW_BLUR) // 128 x 112 -> the same, along Value.xy, Value.z taps, each rounded down as the PS2's

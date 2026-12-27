@@ -4,6 +4,7 @@
  * runtime/src/ps2_ipu.c and ps2_ipu_dct.inc), Copyright its authors, Apache License 2.0 (compatible with this project's GPL-3.0; the license text is in
  * docs/licenses/AC5-Recomp-APACHE-2.0.txt). Changes: the two includes replaced by ps2_ipu_compat.h. */
 #include "ps2_ipu_compat.h"
+#include "ps2_ipu_idct.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -341,36 +342,12 @@ static const u8 qscale_nonlin[32] = {
     24,28,32,36,40,44,48,52,56,64,72,80,88,96,104,112
 };
 
-static double idct_c[8][8];
-
 static void idct_init(void) {
-    int u, x;
-    for (u = 0; u < 8; u++)
-        for (x = 0; x < 8; x++)
-            idct_c[u][x] = (u ? 1.0 : 0.70710678118654752440)
-                         * cos((2.0 * x + 1.0) * u * 3.14159265358979323846 / 16.0);
+    /* Integer IDCT uses compile-time butterfly constants (ps2_ipu_idct.h). */
 }
 
 static void idct_8x8(const s16 *in, s16 *out, int lo, int hi) {
-    double tmp[64];
-    int y, x, u, v;
-    for (y = 0; y < 8; y++)
-        for (x = 0; x < 8; x++) {
-            double s = 0.0;
-            for (u = 0; u < 8; u++) if (in[y * 8 + u]) s += idct_c[u][x] * in[y * 8 + u];
-            tmp[y * 8 + x] = s * 0.5;
-        }
-    for (x = 0; x < 8; x++)
-        for (y = 0; y < 8; y++) {
-            double s = 0.0;
-            int r;
-            for (v = 0; v < 8; v++) s += idct_c[v][y] * tmp[v * 8 + x];
-            s *= 0.5;
-            r = (int)(s < 0 ? s - 0.5 : s + 0.5);
-            if (r < lo) r = lo;
-            if (r > hi) r = hi;
-            out[y * 8 + x] = (s16)r;
-        }
+    ps2_ipu_idct_8x8(in, out, lo, hi);
 }
 
 #define IPU_CTRL_RW  0x07FF0000u

@@ -49,6 +49,7 @@ extern "C" void pcsx2gs_set_skip_present(int32_t skip);
 extern "C" void pcsx2gs_set_active_fps60(int32_t active);
 extern "C" int32_t pcsx2gs_last_vsync_skipped(void);
 extern "C" void pcsx2gs_get_idle_skip_stats(uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60);
+extern "C" uint32_t pcsx2gs_get_pretransform_info(char *buf, uint32_t size);
 static_assert(sizeof(GSVSyncRegs) == sizeof(Pcsx2GsPrivRegs), "GSVSyncRegs must match Pcsx2GsPrivRegs");
 
 namespace
@@ -61,6 +62,7 @@ namespace
     void(*g_setActiveFps60)(int32_t) = nullptr;
     int32_t(*g_lastVsyncSkipped)(void) = nullptr;
     void(*g_getIdleSkipStats)(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *) = nullptr;
+    uint32_t(*g_getPretransformInfo)(char *, uint32_t) = nullptr;
     void(*g_setUltraPotato)(int32_t) = nullptr;
     void(*g_flushShaderCache)(int) = nullptr;
     void(*g_setOption)(const char *, const char *) = nullptr;
@@ -394,6 +396,7 @@ bool GSPcsx2Backend::Requested()
         g_setActiveFps60 = pcsx2gs_set_active_fps60;
         g_lastVsyncSkipped = pcsx2gs_last_vsync_skipped;
         g_getIdleSkipStats = pcsx2gs_get_idle_skip_stats;
+        g_getPretransformInfo = pcsx2gs_get_pretransform_info;
         g_setUltraPotato = pcsx2gs_set_ultra_potato;
         g_updateWindow = pcsx2gs_update_window;
         g_flushShaderCache = pcsx2gs_flush_shader_cache;
@@ -430,6 +433,8 @@ bool GSPcsx2Backend::Requested()
                     g_lastVsyncSkipped = lastVsyncSkipped;
                 if (const auto getIdleSkipStats = reinterpret_cast<void(*)(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *)>(dlsym(module, "pcsx2gs_get_idle_skip_stats")))
                     g_getIdleSkipStats = getIdleSkipStats;
+                if (const auto getPt = reinterpret_cast<uint32_t(*)(char *, uint32_t)>(dlsym(module, "pcsx2gs_get_pretransform_info")))
+                    g_getPretransformInfo = getPt;
                 const auto setUltraPotato = reinterpret_cast<void(*)(int32_t)>(dlsym(module, "pcsx2gs_set_ultra_potato"));
                 if (setUltraPotato)
                     g_setUltraPotato = setUltraPotato;
@@ -1894,4 +1899,16 @@ extern "C" void godhand_gs_get_idle_skip_stats(
     if (g_getIdleSkipStats)
         g_getIdleSkipStats(skipped, missRegs, missWork, missPrev, missFps60);
 #endif
+}
+
+extern "C" uint32_t godhand_gs_get_pretransform_info(char *buf, uint32_t size)
+{
+#if PS2X_HAS_PCSX2_GS
+    if (g_getPretransformInfo)
+        return g_getPretransformInfo(buf, size);
+#else
+    (void)buf;
+    (void)size;
+#endif
+    return 0u;
 }

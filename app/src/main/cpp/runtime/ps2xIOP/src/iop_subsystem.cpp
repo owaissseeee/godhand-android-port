@@ -174,13 +174,15 @@ namespace ps2x::iop
 #if PS2X_HAVE_FAST_FUTEX
                 const char *spin = std::getenv("PS2X_IOP_SPIN");
                 p.spinOnly = spin && *spin == '1';
-                // 5 us (was 20): at ~17k batches/s the 20 us spin was ~6-8 points of a core with no FPS effect (PROGRESS §75).
-                p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 5u);
 #if defined(__ANDROID__)
+                // 60 us keeps the IOP worker warm across closely spaced movie/audio batches without cold futex wakes.
+                p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 60u);
                 // Match desktop 200 us spin window so short SIF DMA joins avoid futex sleep/wake thrashing
                 // across sibling big cores (30 us caused 995k ctx switches and 97 s join wait in profiling).
                 p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
 #else
+                // 5 us (was 20): at ~17k batches/s the 20 us spin was ~6-8 points of a core with no FPS effect (PROGRESS §75).
+                p.workerSpinUs = envMicros("PS2X_IOP_WORKER_SPIN_US", 5u);
                 p.joinSpinUs = envMicros("PS2X_IOP_JOIN_SPIN_US", 200u);
 #endif
 #if defined(_WIN32)

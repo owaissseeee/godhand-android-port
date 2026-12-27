@@ -15,6 +15,7 @@
 
 #include "common/Console.h"
 #include "GS/GSLocalMemory.h"
+#include "GS/GSPerfMon.h"
 #include "GS/GSPng.h"
 #include "GS/Renderers/HW/GSRendererHW.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
@@ -346,6 +347,36 @@ namespace
 		GSTexture* under = nullptr; // B_OVER, B_BACK: the picture before the draw
 		GSTexture* scratch_rt = nullptr;
 		GSTexture* scratch_ds = nullptr;
+
+		// Target-copy reuse across consecutive reading native draws (non-fbfetch GPUs)
+		struct UnderCache
+		{
+			GSTextureVK* rt = nullptr;
+			double gs_draws = -1.0;
+			GSVector4i covered = GSVector4i::zero();
+			std::vector<GSVector4i> dirty;
+			bool valid = false;
+		} under_cache;
+
+		// Per-frame descriptor-set cache for devices without VK_KHR_push_descriptor (Mali)
+		struct DsCacheEntry
+		{
+			VkImageView tex = VK_NULL_HANDLE;
+			VkSampler samp = VK_NULL_HANDLE;
+			VkImageView under = VK_NULL_HANDLE;
+			VkDescriptorSet set = VK_NULL_HANDLE;
+		};
+		static constexpr size_t kDsCacheSize = 128u;
+		std::array<DsCacheEntry, kDsCacheSize> ds_cache{};
+		VkCommandBuffer ds_cache_cmd = VK_NULL_HANDLE;
+		u64 ds_cache_frame = ~0ull;
+
+		// Last dynamic state issued by SubmitLive (valid only while zero GS draws intervene)
+		VkCommandBuffer last_live_cmd = VK_NULL_HANDLE;
+		double last_live_gs_draws = -1.0;
+		VkViewport last_live_vp{};
+		VkRect2D last_live_sc{};
+		bool last_live_state_valid = false;
 
 		// the draw waiting for its compare
 		bool pending = false;
@@ -1310,12 +1341,52 @@ namespace
 	{
 		GSTextureVK* rt = static_cast<GSTextureVK*>(gs.rt);
 		GSTextureVK* const under = rt && !read.rempty() ? static_cast<GSTextureVK*>(s.under) : nullptr;
+		const double cur_gs_draws = g_perfmon.GetCounter(GSPerfMon::DrawCalls);
 		if (under)
 		{
-			dev->EndRenderPass();
-			rt->CommitClear();
-			dev->CopyRect(rt, under, read, read.left, read.top);
-			under->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+			const bool same_size = (under->GetSize() == rt->GetSize()) && (under->GetFormat() == rt->GetFormat());
+			bool hit_dirty = false;
+			if (s.under_cache.valid && s.under_cache.rt == rt && same_size &&
+				s.under_cache.gs_draws == cur_gs_draws && dev->InRenderPass() &&
+				KamiteNativeVK::CurrentRT(dev) == rt &&
+				s.under_cache.covered.rintersect(read).eq(read))
+			{
+				for (const GSVector4i& dr : s.under_cache.dirty)
+				{
+					if (!dr.rintersect(read).rempty())
+					{
+						hit_dirty = true;
+						break;
+					}
+				}
+			}
+			else
+			{
+				hit_dirty = true;
+			}
+			if (hit_dirty)
+			{
+				const bool copy_full = same_size && (s.under_cache.gs_draws == cur_gs_draws) && s.under_cache.valid && s.under_cache.rt == rt;
+				const GSVector4i copy_rect = copy_full ? GSVector4i(0, 0, rt->GetWidth(), rt->GetHeight()) : read;
+				dev->EndRenderPass();
+				rt->CommitClear();
+				dev->CopyRect(rt, under, copy_rect, copy_rect.left, copy_rect.top);
+				under->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+				s.under_cache.rt = rt;
+				s.under_cache.gs_draws = cur_gs_draws;
+				s.under_cache.covered = copy_rect;
+				s.under_cache.dirty.clear();
+				s.under_cache.valid = true;
+				s.last_live_state_valid = false;
+			}
+			if (s.under_cache.dirty.size() < 64u)
+				s.under_cache.dirty.push_back(read);
+			else
+				s.under_cache.valid = false;
+		}
+		else if (rt && s.under_cache.valid && s.under_cache.rt == rt)
+		{
+			s.under_cache.valid = false;
 		}
 		GSTextureVK* const ds = static_cast<GSTextureVK*>(gs.ds);
 		GSTextureVK* const null_tex = KamiteNativeVK::NullTexture(dev);
@@ -1371,42 +1442,89 @@ namespace
 		// because wrapping either stream buffer submits the command buffer and advances m_current_frame.
 		dev->IASetVertexBuffer(verts.data(), sizeof(GSVertex), verts.size());
 		dev->IASetIndexBuffer(idx.data(), idx.size());
+		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+		const u64 cur_frame = dev->GetCurrentFenceCounter();
+		GSTextureVK* const under_bind = under ? under : null_tex;
+		const VkImageView tex_view = tex->GetView();
+		const VkSampler tex_samp = KamiteNativeVK::Sampler(dev, gs.sampler);
+		const VkImageView under_view = under_bind->GetView();
 		VkDescriptorSet frame_ds = VK_NULL_HANDLE;
+		bool ds_cache_hit = false;
+		size_t ds_slot = 0u;
 		if (!s.push_desc)
 		{
-			frame_ds = dev->AllocateDescriptorSetFromFramePool(s.dsl);
-			if (frame_ds == VK_NULL_HANDLE)
+			if (s.ds_cache_frame != cur_frame || s.ds_cache_cmd != cmd)
 			{
-				dev->ExecuteCommandBufferAndRestartRenderPass(false, "NativeRender SubmitLive out of descriptors");
+				s.ds_cache.fill({});
+				s.ds_cache_frame = cur_frame;
+				s.ds_cache_cmd = cmd;
+			}
+			const uintptr_t h = (reinterpret_cast<uintptr_t>(tex_view) * 11400714819323198485ull) ^
+			                    (reinterpret_cast<uintptr_t>(tex_samp) * 14029467366897019727ull) ^
+			                    (reinterpret_cast<uintptr_t>(under_view) * 1609587929392839161ull);
+			ds_slot = (h >> 4) & (State::kDsCacheSize - 1u);
+			const State::DsCacheEntry& e = s.ds_cache[ds_slot];
+			if (e.set != VK_NULL_HANDLE && e.tex == tex_view && e.samp == tex_samp && e.under == under_view)
+			{
+				frame_ds = e.set;
+				ds_cache_hit = true;
+			}
+			else
+			{
 				frame_ds = dev->AllocateDescriptorSetFromFramePool(s.dsl);
 				if (frame_ds == VK_NULL_HANDLE)
-					return;
+				{
+					dev->ExecuteCommandBufferAndRestartRenderPass(false, "NativeRender SubmitLive out of descriptors");
+					s.ds_cache.fill({});
+					s.ds_cache_cmd = dev->GetCurrentCommandBuffer();
+					s.ds_cache_frame = dev->GetCurrentFenceCounter();
+					s.last_live_state_valid = false;
+					frame_ds = dev->AllocateDescriptorSetFromFramePool(s.dsl);
+					if (frame_ds == VK_NULL_HANDLE)
+						return;
+				}
 			}
 		}
-		const VkCommandBuffer cmd = dev->GetCurrentCommandBuffer();
+		const VkCommandBuffer active_cmd = dev->GetCurrentCommandBuffer();
 		const VkViewport vp = {0.0f, 0.0f, static_cast<float>(rtsize.x), static_cast<float>(rtsize.y), 0.0f, 1.0f};
-		vkCmdSetViewport(cmd, 0, 1, &vp);
 		const VkRect2D sc = {{gs.scissor.left, gs.scissor.top},
 			{static_cast<u32>(gs.scissor.width()), static_cast<u32>(gs.scissor.height())}};
-		vkCmdSetScissor(cmd, 0, 1, &sc);
-		const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
-		vkCmdSetBlendConstants(cmd, constants);
-		vkCmdBindIndexBuffer(cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
-		GSTextureVK* const under_bind = under ? under : null_tex;
-		Vulkan::DescriptorSetUpdateBuilder dsub;
-		dsub.AddCombinedImageSamplerDescriptorWrite(s.push_desc ? VK_NULL_HANDLE : frame_ds, 0, tex->GetView(),
-			KamiteNativeVK::Sampler(dev, gs.sampler), tex->GetVkLayout());
-		if (under || !s.push_desc)
-			dsub.AddCombinedImageSamplerDescriptorWrite(s.push_desc ? VK_NULL_HANDLE : frame_ds, 1, under_bind->GetView(),
-				dev->GetPointSampler(), under_bind->GetVkLayout());
+		const bool can_skip_dyn = s.last_live_state_valid && s.last_live_cmd == active_cmd &&
+		                          s.last_live_gs_draws == cur_gs_draws;
+		if (!can_skip_dyn || std::memcmp(&s.last_live_vp, &vp, sizeof(vp)) != 0)
+			vkCmdSetViewport(active_cmd, 0, 1, &vp);
+		if (!can_skip_dyn || std::memcmp(&s.last_live_sc, &sc, sizeof(sc)) != 0)
+			vkCmdSetScissor(active_cmd, 0, 1, &sc);
+		if (!can_skip_dyn)
+		{
+			const float constants[4] = {0.0f, 0.0f, 0.0f, 128.0f / 255.0f};
+			vkCmdSetBlendConstants(active_cmd, constants);
+			vkCmdBindIndexBuffer(active_cmd, KamiteNativeVK::IndexBuffer(dev), 0, VK_INDEX_TYPE_UINT16);
+		}
+		s.last_live_cmd = active_cmd;
+		s.last_live_gs_draws = cur_gs_draws;
+		s.last_live_vp = vp;
+		s.last_live_sc = sc;
+		s.last_live_state_valid = true;
 		if (s.push_desc)
 		{
-			dsub.PushUpdate(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
+			Vulkan::DescriptorSetUpdateBuilder dsub;
+			dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 0, tex_view, tex_samp, tex->GetVkLayout());
+			if (under)
+				dsub.AddCombinedImageSamplerDescriptorWrite(VK_NULL_HANDLE, 1, under_view, dev->GetPointSampler(), under_bind->GetVkLayout());
+			dsub.PushUpdate(active_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0);
 		}
 		else
 		{
-			dsub.Update(dev->GetDevice());
-			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &frame_ds, 0, nullptr);
+			if (!ds_cache_hit)
+			{
+				Vulkan::DescriptorSetUpdateBuilder dsub;
+				dsub.AddCombinedImageSamplerDescriptorWrite(frame_ds, 0, tex_view, tex_samp, tex->GetVkLayout());
+				dsub.AddCombinedImageSamplerDescriptorWrite(frame_ds, 1, under_view, dev->GetPointSampler(), under_bind->GetVkLayout());
+				dsub.Update(dev->GetDevice());
+				s.ds_cache[ds_slot] = {tex_view, tex_samp, under_view, frame_ds};
+			}
+			vkCmdBindDescriptorSets(active_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout, 0, 1, &frame_ds, 0, nullptr);
 		}
 		NativePC pc = {};
 		pc.vertex_scale[0] = gs.vertex_scale.x;
@@ -1539,6 +1657,10 @@ pcsx2gs::native::DrawResult pcsx2gs::native::Draw(const GsDraw& gs)
 		else
 			return Declined(D_BLEND_OTHER);
 	}
+	// With framebuffer fetch (Mali-G615/G52), target-reading draws (B_OVER/B_BACK) run inside the GS's open
+	// tile-memory pass with zero target copy or render-pass break, avoiding heavy pass thrashing on UI/water/card screens.
+	if (gs.live && (blend == B_OVER || blend == B_BACK) && s.dev && s.dev->Features().framebuffer_fetch)
+		return Declined(D_BLEND_OTHER);
 
 	// ---- the GS's alpha test simplifications (GSRendererHW::Draw: TryAlphaTest, EmulateAlphaTest) ----
 	const GIFRegTEST& test = ctx.TEST;

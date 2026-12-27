@@ -194,6 +194,11 @@ void GSThreadedBackend::SetGpuByDefault(bool enabled)
 void GSThreadedBackend::Enqueue(Op op, const void *payload, uint32_t size)
 {
     std::lock_guard<std::mutex> lock(m_producerMutex);
+    EnqueueLocked(op, payload, size);
+}
+
+void GSThreadedBackend::EnqueueLocked(Op op, const void *payload, uint32_t size)
+{
 #if !defined(__aarch64__) && !defined(_M_ARM64)
     const uint32_t csr = _mm_getcsr();
     if (csr != m_lastMxcsr)
@@ -714,6 +719,16 @@ void GSThreadedBackend::NativeDrawEnd()
     if (!gsPcsx2NativeOn())
         return;
     Enqueue(Op::NativeDrawEnd, nullptr, 0u);
+}
+
+void GSThreadedBackend::NativeDrawAlone(const uint8_t *side, uint32_t bytes, const NativeDraw &draw)
+{
+    if (!gsPcsx2NativeOn() && !draw.packetOmitted)
+        return;
+    std::lock_guard<std::mutex> lock(m_producerMutex);
+    EnqueueLocked(Op::NativeDrawBegin, side, bytes);
+    if (gsPcsx2NativeOn())
+        EnqueueLocked(Op::NativeDrawEnd, nullptr, 0u);
 }
 
 void GSThreadedBackend::UploadImage(const uint8_t *data, uint32_t sizeBytes)

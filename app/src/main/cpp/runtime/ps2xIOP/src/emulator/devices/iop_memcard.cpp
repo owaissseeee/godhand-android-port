@@ -3,8 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 #include <system_error>
 #include <unordered_map>
 #include <vector>
@@ -39,46 +44,201 @@ namespace ps2x::iop::detail
         struct MemCardRamCache
         {
             std::vector<uint8_t> data;
+            std::vector<uint8_t> dirtyPages; // 1 byte per 4 KB page for sparse background writeback
             bool loaded = false;
+            bool hasDirty = false;
+            std::chrono::steady_clock::time_point lastWrite{};
             uint64_t dirtyBegin = 0;
             uint64_t dirtyEnd = 0;
         };
 
         std::mutex g_memCardCacheMutex;
+        std::condition_variable g_memCardWriteCv;
         std::unordered_map<const VirtualMemoryCard *, MemCardRamCache> g_memCardCaches;
 
         constexpr uint64_t kCardImageBytes = 8650752ull;
+        constexpr uint64_t kDirtyPageBytes = 4096ull;
+        constexpr size_t kDirtyPageCount = static_cast<size_t>((kCardImageBytes + kDirtyPageBytes - 1ull) / kDirtyPageBytes);
+
+        void markDirtyRangeLocked(MemCardRamCache &cache, uint64_t address, size_t size)
+        {
+            if (size == 0u)
+                return;
+            if (cache.dirtyPages.size() != kDirtyPageCount)
+                cache.dirtyPages.assign(kDirtyPageCount, 0u);
+            const uint64_t end = std::min<uint64_t>(address + size, kCardImageBytes);
+            if (address >= end)
+                return;
+            const size_t firstPage = static_cast<size_t>(address / kDirtyPageBytes);
+            const size_t lastPage = static_cast<size_t>((end - 1ull) / kDirtyPageBytes);
+            for (size_t p = firstPage; p <= lastPage; ++p)
+                cache.dirtyPages[p] = 1u;
+            cache.dirtyBegin = std::min(cache.dirtyBegin, address);
+            cache.dirtyEnd = std::max(cache.dirtyEnd, end);
+            cache.hasDirty = true;
+            cache.lastWrite = std::chrono::steady_clock::now();
+        }
+
+        struct MemCardBgWriteJob
+        {
+            std::filesystem::path path;
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> runs;
+        };
+
+        struct MemCardBgWriter
+        {
+            std::mutex mutex;
+            std::condition_variable cv;
+            std::vector<MemCardBgWriteJob> queue;
+            bool running = false;
+            bool stop = false;
+            bool busy = false;
+            std::thread worker;
+
+            void ensureStartedLocked()
+            {
+                if (running)
+                    return;
+                running = true;
+                stop = false;
+                worker = std::thread([this] { run(); });
+            }
+
+            void run()
+            {
+                for (;;)
+                {
+                    std::vector<MemCardBgWriteJob> batch;
+                    {
+                        std::unique_lock<std::mutex> lk(mutex);
+                        cv.wait(lk, [&] { return stop || !queue.empty(); });
+                        if (stop && queue.empty())
+                            return;
+                        // 100 ms gather window coalesces 5,700 x 128 B save bursts into one background write pass.
+                        if (!stop)
+                            cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return stop; });
+                        batch.swap(queue);
+                        busy = true;
+                    }
+                    for (const MemCardBgWriteJob &job : batch)
+                    {
+                        std::fstream f(job.path, std::ios::binary | std::ios::in | std::ios::out);
+                        if (!f.is_open())
+                            continue;
+                        for (const auto &[off, buf] : job.runs)
+                        {
+                            f.clear();
+                            f.seekp(static_cast<std::streamoff>(off));
+                            f.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
+                        }
+                        f.flush();
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(mutex);
+                        busy = false;
+                    }
+                    cv.notify_all();
+                }
+            }
+
+            void enqueue(MemCardBgWriteJob job)
+            {
+                if (job.runs.empty())
+                    return;
+                std::lock_guard<std::mutex> lk(mutex);
+                ensureStartedLocked();
+                queue.push_back(std::move(job));
+                cv.notify_all();
+            }
+
+            void drain()
+            {
+                std::unique_lock<std::mutex> lk(mutex);
+                if (!running)
+                    return;
+                cv.wait(lk, [&] { return queue.empty() && !busy; });
+            }
+
+            ~MemCardBgWriter()
+            {
+                {
+                    std::lock_guard<std::mutex> lk(mutex);
+                    if (!running)
+                        return;
+                    stop = true;
+                }
+                cv.notify_all();
+                if (worker.joinable())
+                    worker.join();
+            }
+        };
+
+        MemCardBgWriter &bgMemCardWriter()
+        {
+            static MemCardBgWriter writer;
+            return writer;
+        }
+
+        std::vector<std::pair<uint64_t, std::vector<uint8_t>>> takeDirtyRuns(const VirtualMemoryCard *card, bool requireOpen, std::fstream &file)
+        {
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> runs;
+            std::lock_guard<std::mutex> lock(g_memCardCacheMutex);
+            auto it = g_memCardCaches.find(card);
+            if (it == g_memCardCaches.end())
+                return runs;
+            MemCardRamCache &cache = it->second;
+            if (!cache.loaded || !cache.hasDirty || (requireOpen && !file.is_open()))
+                return runs;
+            if (cache.dirtyPages.size() == kDirtyPageCount)
+            {
+                size_t p = 0;
+                while (p < kDirtyPageCount)
+                {
+                    if (!cache.dirtyPages[p]) { ++p; continue; }
+                    size_t q = p;
+                    while (q < kDirtyPageCount && cache.dirtyPages[q]) { cache.dirtyPages[q] = 0u; ++q; }
+                    const uint64_t off = static_cast<uint64_t>(p) * kDirtyPageBytes;
+                    const uint64_t end = std::min<uint64_t>(static_cast<uint64_t>(q) * kDirtyPageBytes, cache.data.size());
+                    if (off < end)
+                        runs.emplace_back(off, std::vector<uint8_t>(cache.data.begin() + off, cache.data.begin() + end));
+                    p = q;
+                }
+            }
+            cache.hasDirty = false;
+            cache.dirtyBegin = kCardImageBytes;
+            cache.dirtyEnd = 0;
+            return runs;
+        }
 
         void flushCardCache(const VirtualMemoryCard *card, std::fstream &file,
                             uint32_t &ioErrors, const std::filesystem::path &path)
         {
-            std::lock_guard<std::mutex> lock(g_memCardCacheMutex);
-            auto it = g_memCardCaches.find(card);
-            if (it == g_memCardCaches.end())
-                return;
-            MemCardRamCache &cache = it->second;
-            if (!cache.loaded || cache.dirtyBegin >= cache.dirtyEnd || !file.is_open())
-                return;
-            const uint64_t end = std::min<uint64_t>(cache.dirtyEnd, cache.data.size());
-            if (cache.dirtyBegin < end)
+            bgMemCardWriter().drain();
+            const auto runs = takeDirtyRuns(card, true, file);
+            for (const auto &[off, buf] : runs)
             {
-                const uint64_t len = end - cache.dirtyBegin;
                 file.clear();
-                file.seekp(static_cast<std::streamoff>(cache.dirtyBegin));
-                file.write(reinterpret_cast<const char *>(cache.data.data() + cache.dirtyBegin),
-                           static_cast<std::streamsize>(len));
-                file.flush();
+                file.seekp(static_cast<std::streamoff>(off));
+                file.write(reinterpret_cast<const char *>(buf.data()), static_cast<std::streamsize>(buf.size()));
                 if (!file && ioErrors < 8u)
                 {
                     ++ioErrors;
-                    std::fprintf(stderr, "[SIO2] ERROR: memory card %s: host write of %llu bytes at 0x%llx failed\n",
-                                 path.string().c_str(),
-                                 static_cast<unsigned long long>(len),
-                                 static_cast<unsigned long long>(cache.dirtyBegin));
+                    std::fprintf(stderr, "[SIO2] ERROR: memory card %s: host write of %zu bytes at 0x%llx failed\n",
+                                 path.string().c_str(), buf.size(), static_cast<unsigned long long>(off));
                 }
             }
-            cache.dirtyBegin = kCardImageBytes;
-            cache.dirtyEnd = 0;
+            if (!runs.empty())
+                file.flush();
+        }
+
+        void scheduleCardFlushAsync(const VirtualMemoryCard *card, std::fstream &file,
+                                    const std::filesystem::path &path)
+        {
+            if (path.empty())
+                return;
+            auto runs = takeDirtyRuns(card, true, file);
+            if (!runs.empty())
+                bgMemCardWriter().enqueue({path, std::move(runs)});
         }
 
         void invalidateCardCache(const VirtualMemoryCard *card)
@@ -201,8 +361,7 @@ namespace ps2x::iop::detail
         std::lock_guard<std::mutex> lock(g_memCardCacheMutex);
         MemCardRamCache &cache = ensureCardCacheLocked(this, m_file, kImageSize);
         std::memcpy(cache.data.data() + address, source, available);
-        cache.dirtyBegin = std::min(cache.dirtyBegin, address);
-        cache.dirtyEnd = std::max(cache.dirtyEnd, address + available);
+        markDirtyRangeLocked(cache, address, available);
     }
 
     void VirtualMemoryCard::eraseBlock(uint64_t address)
@@ -214,8 +373,7 @@ namespace ps2x::iop::detail
         std::lock_guard<std::mutex> lock(g_memCardCacheMutex);
         MemCardRamCache &cache = ensureCardCacheLocked(this, m_file, kImageSize);
         std::fill_n(cache.data.data() + address, available, uint8_t{0xFFu});
-        cache.dirtyBegin = std::min(cache.dirtyBegin, address);
-        cache.dirtyEnd = std::max(cache.dirtyEnd, address + available);
+        markDirtyRangeLocked(cache, address, available);
     }
 
     size_t VirtualMemoryCard::transfer(const std::vector<uint8_t> &command, std::vector<uint8_t> &response)
@@ -250,7 +408,11 @@ namespace ps2x::iop::detail
             break;
         case kWriteDeleteEnd:
         case kReadWriteEnd:
+#if defined(__ANDROID__)
+            scheduleCardFlushAsync(this, m_file, m_path);
+#else
             flushCardCache(this, m_file, m_ioErrors, m_path);
+#endif
             acknowledge(4u);
             break;
         case kSetEraseSector:

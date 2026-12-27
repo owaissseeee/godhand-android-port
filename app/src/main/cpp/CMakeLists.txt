@@ -48,6 +48,7 @@ add_compile_options(
     -fvisibility-inlines-hidden
     -fno-semantic-interposition
     -fno-plt
+    -moutline-atomics
     -Wno-unused-variable
     -Wno-unused-but-set-variable
     -Wno-sign-compare
@@ -56,6 +57,7 @@ add_compile_options(
 
 add_link_options(
     -flto=thin
+    -Wl,-Bsymbolic-functions
     -Wl,--icf=safe
     -Wl,--gc-sections
     -Wl,-O3

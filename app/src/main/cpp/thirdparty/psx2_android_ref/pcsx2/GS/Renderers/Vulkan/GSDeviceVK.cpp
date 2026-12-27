@@ -32,7 +32,10 @@
 #include <bit>
 #include <chrono>
 #include <limits>
+#include <atomic>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -1328,8 +1331,156 @@ void GSDeviceVK::WaitForFenceCounter(u64 fence_counter)
 	WaitForCommandBufferCompletion(index);
 }
 
+#if defined(__ANDROID__)
+namespace
+{
+	// Optional background vkQueuePresentKHR thread (opt-in via PS2X_VK_PRESENT_THREAD=1).
+	// Keeps blocking Mali presents from stalling GSThread command recording while bounding
+	// frames-in-flight by joining before the next submit, acquire, GPU-idle wait, or teardown.
+	struct AsyncPresentWorker
+	{
+		std::mutex mutex;
+		std::condition_variable cv;
+		std::thread thread;
+		bool started = false;
+		bool stop = false;
+		bool busy = false;
+		bool hasJob = false;
+		VkQueue queue = VK_NULL_HANDLE;
+		VkSemaphore sem = VK_NULL_HANDLE;
+		VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+		u32 imageIndex = 0;
+		bool stats = false;
+		bool dpActive = false;
+		std::atomic<bool> outOfDate{false};
+
+		static bool enabled() noexcept
+		{
+			static const bool s_on = [] {
+				const char* v = std::getenv("PS2X_VK_PRESENT_THREAD");
+				return v && v[0] == '1';
+			}();
+			return s_on;
+		}
+
+		void ensureStartedLocked()
+		{
+			if (started)
+				return;
+			started = true;
+			stop = false;
+			thread = std::thread([this] { loop(); });
+		}
+
+		void loop()
+		{
+			for (;;)
+			{
+				VkQueue q = VK_NULL_HANDLE;
+				VkSemaphore s = VK_NULL_HANDLE;
+				VkSwapchainKHR sc = VK_NULL_HANDLE;
+				u32 idx = 0;
+				bool st = false, dp = false;
+				{
+					std::unique_lock<std::mutex> lk(mutex);
+					cv.wait(lk, [&] { return stop || hasJob; });
+					if (stop && !hasJob)
+						return;
+					q = queue;
+					s = sem;
+					sc = swapchain;
+					idx = imageIndex;
+					st = stats;
+					dp = dpActive;
+					hasJob = false;
+					busy = true;
+				}
+				const VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nullptr, 1, &s, 1, &sc, &idx, nullptr};
+				const Common::Timer::Value t0 = (st || dp) ? Common::Timer::GetCurrentValue() : 0;
+				const VkResult res = vkQueuePresentKHR(q, &pi);
+				if (st || dp)
+				{
+					const double ms = Common::Timer::ConvertValueToMilliseconds(Common::Timer::GetCurrentValue() - t0);
+					if (st)
+						VKSwapChain::NotePresent(ms, res);
+					if (dp)
+						pcsx2gs::prof::recordPhaseNs(pcsx2gs::prof::kPhasePresent, static_cast<uint64_t>(ms * 1000000.0));
+				}
+				if (res == VK_ERROR_OUT_OF_DATE_KHR)
+					outOfDate.store(true, std::memory_order_release);
+				else if (dp && res == VK_SUBOPTIMAL_KHR)
+					pcsx2gs::prof::recordSwapchainIssue("SUBOPTIMAL", static_cast<int32_t>(res));
+				else if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+				{
+					if (dp)
+						pcsx2gs::prof::recordSwapchainIssue("vkQueuePresentKHR", static_cast<int32_t>(res));
+					LOG_VULKAN_ERROR(res, "vkQueuePresentKHR (async) failed: ");
+				}
+				{
+					std::lock_guard<std::mutex> lk(mutex);
+					busy = false;
+				}
+				cv.notify_all();
+			}
+		}
+
+		void submit(VkQueue q, VkSemaphore s, VkSwapchainKHR sc, u32 idx, bool st, bool dp)
+		{
+			std::unique_lock<std::mutex> lk(mutex);
+			ensureStartedLocked();
+			cv.wait(lk, [&] { return !hasJob && !busy; });
+			queue = q;
+			sem = s;
+			swapchain = sc;
+			imageIndex = idx;
+			stats = st;
+			dpActive = dp;
+			hasJob = true;
+			busy = true;
+			cv.notify_all();
+		}
+
+		void wait(bool& resizeRequested)
+		{
+			std::unique_lock<std::mutex> lk(mutex);
+			if (started)
+				cv.wait(lk, [&] { return !hasJob && !busy; });
+			if (outOfDate.exchange(false, std::memory_order_acq_rel))
+				resizeRequested = true;
+		}
+
+		void shutdown(bool& resizeRequested)
+		{
+			{
+				std::lock_guard<std::mutex> lk(mutex);
+				if (!started)
+					return;
+				stop = true;
+			}
+			cv.notify_all();
+			if (thread.joinable())
+				thread.join();
+			{
+				std::lock_guard<std::mutex> lk(mutex);
+				started = false;
+				stop = false;
+				hasJob = false;
+				busy = false;
+			}
+			if (outOfDate.exchange(false, std::memory_order_acq_rel))
+				resizeRequested = true;
+		}
+	};
+
+	AsyncPresentWorker g_asyncPresent;
+} // namespace
+#endif
+
 void GSDeviceVK::WaitForGPUIdle()
 {
+#if defined(__ANDROID__)
+	g_asyncPresent.wait(m_resize_requested);
+#endif
 	vkDeviceWaitIdle(m_device);
 }
 
@@ -1644,6 +1795,9 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 	}
 
 	const bool dpActiveSubmit = pcsx2gs::prof::active();
+#if defined(__ANDROID__)
+	g_asyncPresent.wait(m_resize_requested);
+#endif
 	const auto dpSubmitT0 = dpActiveSubmit ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	res = vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence);
 	if (dpActiveSubmit)
@@ -1668,6 +1822,17 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 		present_swap_chain->ResetImageAcquireResult();
 
 		const bool stats = VKSwapChain::IsPresentStatsEnabled();
+#if defined(__ANDROID__)
+		if (AsyncPresentWorker::enabled())
+		{
+			g_asyncPresent.submit(m_present_queue,
+				present_swap_chain->GetRenderingFinishedSemaphore(),
+				*present_swap_chain->GetSwapChainPtr(),
+				*present_swap_chain->GetCurrentImageIndexPtr(),
+				stats, dpActiveSubmit);
+			return;
+		}
+#endif
 		const Common::Timer::Value t_present_start = (stats || dpActiveSubmit) ? Common::Timer::GetCurrentValue() : 0;
 		res = vkQueuePresentKHR(m_present_queue, &present_info);
 		if (stats || dpActiveSubmit)
@@ -2604,6 +2769,9 @@ void GSDeviceVK::Destroy()
 	GSDevice::Destroy();
 
 	EndRenderPass();
+#if defined(__ANDROID__)
+	g_asyncPresent.shutdown(m_resize_requested);
+#endif
 	if (GetCurrentCommandBuffer() != VK_NULL_HANDLE)
 	{
 		ExecuteCommandBuffer(false);
@@ -2849,6 +3017,9 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 	}
 
 	const bool dpAcq = pcsx2gs::prof::active();
+#if defined(__ANDROID__)
+	g_asyncPresent.wait(m_resize_requested);
+#endif
 	const auto dpAcqT0 = dpAcq ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	VkResult res = m_resize_requested ? VK_ERROR_OUT_OF_DATE_KHR : m_swap_chain->AcquireNextImage();
 	if (dpAcq)
@@ -3207,14 +3378,21 @@ bool GSDeviceVK::CheckFeatures()
 		m_optional_extensions.vk_ext_rasterization_order_attachment_access && !GSConfig.DisableFramebufferFetch;
 	m_features.texture_barrier = GSConfig.OverrideTextureBarriers != 0;
 
-	// Mali-G57 has shipped drivers that expose the ROAA extension but return unreliable
-	// destination-color reads through it (black/missing textures). Route those onto the
-	// per-primitive texture-barrier path instead, unless the user opts back in to test
-	// their own driver.
+	// Mali-G57 on Arm's proprietary driver has shipped drivers returning zero/stale color on
+	// in-pass self-reads (both ROAA and texture-barrier sampler reads). Route it onto the
+	// draw_rt_clone copy path unless explicitly overridden via PS2X_PCSX2_BARRIERS / PS2X_PCSX2_FBFETCH.
 	const bool is_mali_g57 = is_mali &&
 		(std::string_view(m_device_properties.deviceName).find("Mali-G57") != std::string_view::npos);
+	const bool is_arm_proprietary = m_optional_extensions.vk_khr_driver_properties &&
+		(m_device_driver_properties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY);
 	if (is_mali_g57 && !GSConfig.ForceMaliFramebufferFetch)
+	{
 		m_features.framebuffer_fetch = false;
+#if defined(__ANDROID__)
+		if (is_arm_proprietary)
+			m_features.texture_barrier = false;
+#endif
+	}
 
 	// Samsung Xclipse (Exynos, AMD RDNA2-derived) has no known-working ROAA-based
 	// framebuffer fetch; keep it off rather than routing the fast-blend path into a
@@ -3222,25 +3400,29 @@ bool GSDeviceVK::CheckFeatures()
 	if (IsDeviceXclipse())
 		m_features.framebuffer_fetch = false;
 
-	// Qualcomm Adreno (turnip/freedreno) only reads the render target correctly through the coherent
-	// rasterization-order subpassLoad input-attachment path. The feedback-loop-layout sampler drops
-	// content (objects vanish) and the RT-copy fallback miscolours 16-bit fbmask draws, so force the
-	// subpassLoad mechanism on regardless of INI: disable the feedback-loop layout (so the RT is
-	// bound as an input attachment) and force texture barriers on. Whether the coherent single-pass
-	// framebuffer-fetch read itself is used on top of that -- the fast path vs. the slower
-	// per-primitive-barrier fallback that still uses the same input-attachment read -- is a separate,
-	// user-controlled tradeoff: a handful of proprietary Adreno driver builds have shown stale ROAA
-	// reads (sprite alpha cutouts, invisible floor patches) above Basic blending accuracy, so it's
-	// gated behind EnableAdrenoFramebufferFetch (default on; DisableFramebufferFetch still overrides)
-	// instead of always-on, without touching the input-attachment correctness fix above.
-	// See GSTextureVK::Create for the matching image usage.
+	// On Android, Adreno/Turnip drivers have reported stale in-pass target reads and teal
+	// artifacts under both feedback-loop and ROAA paths; default to the draw_rt_clone copy path
+	// (barriers off, fb_fetch off). PS2X_PCSX2_BARRIERS / PS2X_PCSX2_FBFETCH override for A/B tests.
 	if (is_adreno)
 	{
 		m_optional_extensions.vk_ext_attachment_feedback_loop_layout = false;
+#if defined(__ANDROID__)
+		m_features.framebuffer_fetch = false;
+		m_features.texture_barrier = false;
+#else
 		m_features.framebuffer_fetch = m_optional_extensions.vk_ext_rasterization_order_attachment_access &&
 			GSConfig.EnableAdrenoFramebufferFetch && !GSConfig.DisableFramebufferFetch;
 		m_features.texture_barrier = true;
+#endif
 	}
+#if defined(__ANDROID__)
+	if (const char* ov = std::getenv("PS2X_PCSX2_BARRIERS"); ov && ov[0])
+		m_features.texture_barrier = (ov[0] != '0');
+	if (const char* ov = std::getenv("PS2X_PCSX2_FBFETCH"); ov && ov[0])
+		m_features.framebuffer_fetch = (ov[0] != '0') && m_optional_extensions.vk_ext_rasterization_order_attachment_access;
+	Console.WriteLnFmt("[pcsx2-gs] self-read: barriers={} fb_fetch={} feedback_loop={}",
+		m_features.texture_barrier ? 1 : 0, m_features.framebuffer_fetch ? 1 : 0, UseFeedbackLoopLayout() ? 1 : 0);
+#endif
 	m_features.multidraw_fb_copy = false;
 	m_features.broken_point_sampler = false;
 

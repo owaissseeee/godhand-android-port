@@ -54,6 +54,7 @@ extern "C" void ps2xGsGetStallStats(
     uint64_t *queueBytes, uint64_t *peakBytes, uint32_t *queuePackets);
 extern "C" void godhand_gs_get_queue_stats(uint32_t *outChunks, uint64_t *outBytes);
 extern "C" void godhand_gs_get_idle_skip_stats(uint64_t *skipped, uint64_t *missRegs, uint64_t *missWork, uint64_t *missPrev, uint64_t *missFps60);
+extern "C" uint32_t godhand_gs_get_pretransform_info(char *buf, uint32_t size);
 extern "C" void godhand_async_vif_get_prof_stats(
     uint64_t *vifExecNs, uint64_t *gifDrainNs, uint64_t *gifPublishNs,
     uint64_t *detachCopyNs, uint64_t *poolHits, uint64_t *poolMisses,
@@ -2193,8 +2194,12 @@ namespace godhand::deepprof
             {
                 uint64_t skipCnt = 0, missRegs = 0, missWork = 0, missPrev = 0, missFps60 = 0;
                 godhand_gs_get_idle_skip_stats(&skipCnt, &missRegs, &missWork, &missPrev, &missFps60);
-                std::fprintf(f, "- **30 FPS Idle-VBlank Skip:** skipped=`%" PRIu64 "` | miss_regs=`%" PRIu64 "` | miss_work=`%" PRIu64 "` | miss_prev=`%" PRIu64 "` | miss_fps60=`%" PRIu64 "`\n\n",
+                std::fprintf(f, "- **30 FPS Idle-VBlank Skip:** skipped=`%" PRIu64 "` | miss_regs=`%" PRIu64 "` | miss_work=`%" PRIu64 "` | miss_prev=`%" PRIu64 "` | miss_fps60=`%" PRIu64 "`\n",
                              skipCnt, missRegs, missWork, missPrev, missFps60);
+                char ptBuf[256] = {};
+                if (godhand_gs_get_pretransform_info(ptBuf, sizeof(ptBuf)) > 0u)
+                    std::fprintf(f, "- **Swapchain Transform:** `%s`\n", ptBuf);
+                std::fputs("\n", f);
             }
 
             // Threads
@@ -2483,6 +2488,9 @@ namespace godhand::deepprof
         // 5b. Write persistent boot lines + in-app circular engine_log.txt (never wraps out of logcat)
         if (std::FILE *ef = std::fopen((dir / "engine_log.txt").string().c_str(), "w"))
         {
+            char ptBuf[256] = {};
+            if (godhand_gs_get_pretransform_info(ptBuf, sizeof(ptBuf)) > 0u)
+                std::fprintf(ef, "[boot NOTE] %s\n", ptBuf);
             std::lock_guard<std::mutex> lk(s.eventMutex);
             for (const std::string &ln : s.bootLogLines)
             {

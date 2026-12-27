@@ -856,9 +856,30 @@ bool PS2Memory::vif1Command(uint32_t cmd, const uint8_t *data, uint32_t &pos, ui
                     copyBytes = PS2_VU1_CODE_SIZE - destAddr;
                 if (pos + copyBytes <= sizeBytes)
                 {
-                    std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
-                    markVU1CodeModified();
+                    // Skip bumping the VU1 code generation when MPG re-sends identical instructions;
+                    // otherwise every MSCAL runs a 16 KB memcmp against the compiled image cache.
+                    const bool changed = (std::memcmp(m_vu1Code + destAddr, data + pos, copyBytes) != 0);
+                    if (changed)
+                        std::memcpy(m_vu1Code + destAddr, data + pos, copyBytes);
+                    const uint32_t preHash = changed ? 0u : [&]() {
+                        uint32_t h = 2166136261u;
+                        for (uint32_t i = 0; i < copyBytes; ++i)
+                            h = (h ^ m_vu1Code[destAddr + i]) * 16777619u;
+                        return h;
+                    }();
                     ps2x::vu1hooks::runUploadHook(m_vu1Code, PS2_VU1_CODE_SIZE, destAddr, copyBytes);
+                    if (changed)
+                    {
+                        markVU1CodeModified();
+                    }
+                    else
+                    {
+                        uint32_t postHash = 2166136261u;
+                        for (uint32_t i = 0; i < copyBytes; ++i)
+                            postHash = (postHash ^ m_vu1Code[destAddr + i]) * 16777619u;
+                        if (postHash != preHash)
+                            markVU1CodeModified();
+                    }
                 }
             }
             pos += mpgBytes;

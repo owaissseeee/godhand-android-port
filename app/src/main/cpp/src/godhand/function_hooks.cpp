@@ -42,6 +42,9 @@
 extern "C" float godhand_get_bgm_volume();
 extern "C" void godhand_reassert_thread_affinities();
 
+extern "C" void ps2x_ee_begin_cheap_guest_work() noexcept;
+extern "C" void ps2x_ee_end_cheap_guest_work() noexcept;
+
 namespace godhand
 {
     namespace
@@ -1215,6 +1218,37 @@ namespace godhand
             GH_INFO(Dll, "recompiled SNR2 module packs: " << count);
         }
         // Fixed DLL slots (room DLLs, Event.rel): see the slot comment above onReadAlloc.
+        // Run SNR2 relocation (0x394828) and import unlink (0x394668) at host speed (1/16th EE cycles)
+        // so McPort.rel / stage DLL load and unload do not trigger ~100-170 ms pacing stalls.
+        struct CheapWorkGuard
+        {
+            CheapWorkGuard() noexcept { ps2x_ee_begin_cheap_guest_work(); }
+            ~CheapWorkGuard() noexcept { ps2x_ee_end_cheap_guest_work(); }
+        };
+        static GuestFunction s_origSnr2Reloc = nullptr;
+        static GuestFunction s_origSnr2Unlink = nullptr;
+        if (runtime.hasFunction(0x00394828u))
+        {
+            s_origSnr2Reloc = hooks.replaceBehindObservers(
+                0x00394828u, "snr2_reloc_fast",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    CheapWorkGuard guard;
+                    if (s_origSnr2Reloc)
+                        s_origSnr2Reloc(rdram, ctx, rt);
+                },
+                ReplacementStatus::Hle, "Run SNR2 relocation at host speed");
+        }
+        if (runtime.hasFunction(0x00394668u))
+        {
+            s_origSnr2Unlink = hooks.replaceBehindObservers(
+                0x00394668u, "snr2_unlink_fast",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    CheapWorkGuard guard;
+                    if (s_origSnr2Unlink)
+                        s_origSnr2Unlink(rdram, ctx, rt);
+                },
+                ReplacementStatus::Hle, "Run SNR2 import unlink at host speed");
+        }
         if (!runtime.hasFunction(kReadAllocEntry) || !hooks.observeEntry(kReadAllocEntry, "dll_slot_redirect", &onReadAlloc))
             GH_ERROR(Dll, "cDvd_ReadAlloc 0x200cb0 has no recompiled entry; room DLLs and Event.rel stay in heap D (no packs there)");
         if (!runtime.hasFunction(kHeapResetEntry) || !hooks.observeEntry(kHeapResetEntry, "dll_slot_heap_reset", &onHeapReset))

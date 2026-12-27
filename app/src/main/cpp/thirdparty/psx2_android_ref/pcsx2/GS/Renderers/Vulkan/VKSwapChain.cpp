@@ -46,6 +46,7 @@ namespace
 	std::atomic<u64> s_suboptimal_count{0};
 	std::atomic<u64> s_out_of_date_count{0};
 #if defined(__ANDROID__)
+	std::atomic<bool> s_has_transform_info{false};
 	std::atomic<int32_t> s_pending_transform_log{0};
 	int s_log_opt = 0;
 	unsigned s_log_cur_t = 0, s_log_sup_t = 0, s_log_chosen_t = 0;
@@ -482,6 +483,19 @@ void VKSwapChain::NotePresent(double ms, VkResult res)
 		s_out_of_date_count.fetch_add(1, std::memory_order_relaxed);
 }
 
+#if defined(__ANDROID__)
+extern "C" uint32_t vkswapchain_get_pretransform_info(char* buf, uint32_t size)
+{
+	if (!buf || size == 0 || !s_has_transform_info.load(std::memory_order_acquire))
+		return 0;
+	const int n = std::snprintf(buf, size,
+		"Vulkan: preTransform opt=%d cur=%u sup=0x%X chosen=%u curExtent=%ux%u win=%ux%u final=%ux%u",
+		s_log_opt, s_log_cur_t, s_log_sup_t, s_log_chosen_t,
+		s_log_cur_w, s_log_cur_h, s_log_win_w, s_log_win_h, s_log_fin_w, s_log_fin_h);
+	return n > 0 ? static_cast<uint32_t>(std::min<int>(n, static_cast<int>(size - 1))) : 0u;
+}
+#endif
+
 static const char* PresentModeToString(VkPresentModeKHR mode)
 {
 	switch (mode)
@@ -703,6 +717,7 @@ bool VKSwapChain::CreateSwapChain()
 	s_log_win_h = m_window_info.surface_height;
 	s_log_fin_w = size.width;
 	s_log_fin_h = size.height;
+	s_has_transform_info.store(true, std::memory_order_release);
 	s_pending_transform_log.store(12, std::memory_order_relaxed);
 	static bool s_loggedTransform = false;
 	if (!s_loggedTransform)
