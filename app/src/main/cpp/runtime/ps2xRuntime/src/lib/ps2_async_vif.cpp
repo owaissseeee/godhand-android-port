@@ -1,4 +1,5 @@
 #include "runtime/ps2_async_vif.h"
+#include "runtime/tracked_cv.h"
 #include "runtime/deep_profiler.h"
 #include "runtime/performance_profiler.h"
 #include "ps2_runtime_macros.h"
@@ -180,23 +181,14 @@ namespace ps2x::asyncvif
             }
         }
 
-        struct WaiterCountGuard
-        {
-            uint32_t &count;
-            explicit WaiterCountGuard(uint32_t &c) noexcept : count(c) { ++count; }
-            ~WaiterCountGuard() { --count; }
-        };
-
         struct GifStage
         {
             std::mutex mutex;
-            std::condition_variable workCv;
-            std::condition_variable idleCv;
+            ps2x::TrackedCv workCv;
+            ps2x::TrackedCv idleCv;
             std::deque<GifChunk> chunks;
             std::vector<GifChunk> spare;
             size_t queuedBytes = 0u;
-            uint32_t workWaiters = 0u;
-            uint32_t idleWaiters = 0u;
             bool busy = false;
             bool stop = false;
             GifChunk current;
@@ -210,7 +202,6 @@ namespace ps2x::asyncvif
             if (stage.current.packets.empty())
                 return;
             GifChunk next;
-            bool wakeWorker = false;
             {
                 std::unique_lock<std::mutex> lock(stage.mutex);
                 uint32_t maxGifBytes = g_maxQueuedGifBytes.load(std::memory_order_relaxed);
@@ -219,7 +210,6 @@ namespace ps2x::asyncvif
                 if (!stage.chunks.empty() && stage.queuedBytes >= maxGifBytes && !stage.stop)
                 {
                     s_vuLiveStage.store("wait_gif", std::memory_order_relaxed);
-                    WaiterCountGuard wg(stage.idleWaiters);
                     while (!stage.chunks.empty() && stage.queuedBytes >= maxGifBytes && !stage.stop)
                     {
                         stage.idleCv.wait_for(lock, std::chrono::milliseconds(5), [&]
@@ -238,15 +228,13 @@ namespace ps2x::asyncvif
                 stage.queuedBytes += stage.current.data.size();
                 s_profQueuedGifBytes.store(stage.queuedBytes, std::memory_order_relaxed);
                 stage.chunks.push_back(std::move(stage.current));
-                wakeWorker = stage.workWaiters > 0u;
                 if (!stage.spare.empty())
                 {
                     next = std::move(stage.spare.back());
                     stage.spare.pop_back();
                 }
             }
-            if (wakeWorker)
-                stage.workCv.notify_one();
+            stage.workCv.notify_one();
             stage.current = std::move(next);
             stage.current.data.clear();
             stage.current.packets.clear();
@@ -256,11 +244,9 @@ namespace ps2x::asyncvif
         {
             PS2Memory *memory = nullptr;
             std::mutex mutex;
-            std::condition_variable workCv;
-            std::condition_variable idleCv;
+            ps2x::TrackedCv workCv;
+            ps2x::TrackedCv idleCv;
             std::deque<Job> jobs;
-            uint32_t workWaiters = 0u;
-            uint32_t idleWaiters = 0u;
             bool busy = false;
             bool stop = false;
             alignas(64) SpinLock poolLock;
@@ -315,16 +301,17 @@ namespace ps2x::asyncvif
             for (;;)
             {
                 GifChunk chunk;
-                bool wakeIdleAfterPop = false;
                 {
                     std::unique_lock<std::mutex> lock(stage.mutex);
-                    // Wake every 2 ms even without work: a SIGNAL stall whose release got lost between threads (the EE
-                    // cleared CSR.SIGNAL while this thread was deferring the data) is replayed by the safety net below.
+                    // Wake every 2 ms only while a GS SIGNAL stall is active; otherwise sleep up to 25 ms
+                    // to avoid ~500 idle futex wakeups/sec on GIFThread while keeping lost-stall recovery intact.
                     bool woke = stage.stop || !stage.chunks.empty() || s_stallReleaseRequested.load(std::memory_order_acquire);
                     if (!woke)
                     {
-                        WaiterCountGuard wg(stage.workWaiters);
-                        woke = stage.workCv.wait_for(lock, std::chrono::milliseconds(2), [&]
+                        const auto idleTimeout = ps2xGsStallActiveFast()
+                            ? std::chrono::milliseconds(2)
+                            : std::chrono::milliseconds(25);
+                        woke = stage.workCv.wait_for(lock, idleTimeout, [&]
                                                      { return stage.stop || !stage.chunks.empty() || s_stallReleaseRequested.load(std::memory_order_acquire); });
                     }
                     if (!woke)
@@ -342,10 +329,8 @@ namespace ps2x::asyncvif
                             ps2xGsReleaseStall();
                             lock.lock();
                             stage.busy = false;
-                            const bool wakeIdle = stage.idleWaiters > 0u;
                             lock.unlock();
-                            if (wakeIdle)
-                                stage.idleCv.notify_all();
+                            stage.idleCv.notify_all();
                         }
                         continue;
                     }
@@ -357,10 +342,8 @@ namespace ps2x::asyncvif
                         ps2xGsReleaseStall();
                         lock.lock();
                         stage.busy = false;
-                        const bool wakeIdle = stage.idleWaiters > 0u;
                         lock.unlock();
-                        if (wakeIdle)
-                            stage.idleCv.notify_all();
+                        stage.idleCv.notify_all();
                         continue;
                     }
                     if (stage.stop && stage.chunks.empty())
@@ -370,12 +353,10 @@ namespace ps2x::asyncvif
                     stage.queuedBytes -= chunk.data.size();
                     s_profQueuedGifBytes.store(stage.queuedBytes, std::memory_order_relaxed);
                     stage.busy = true;
-                    wakeIdleAfterPop = stage.idleWaiters > 0u;
                 }
-                if (wakeIdleAfterPop)
-                    stage.idleCv.notify_all();
+                stage.idleCv.notify_all();
                 // Always check for a lost GS SIGNAL stall release on every loop iteration so sustained Q12
-                // streams can never starve recovery behind the 2 ms idle timeout.
+                // streams can never starve recovery behind the idle timeout.
                 if (__builtin_expect(ps2xGsStallActiveFast(), 0) &&
                     (ps2xGsStallNeedsRelease() || ps2xGsStallTimedOut()))
                 {
@@ -393,16 +374,13 @@ namespace ps2x::asyncvif
                 }
                 g_gsTracePath = -1;
                 traceEvent('G');
-                bool wakeIdleAfterDone = false;
                 {
                     std::lock_guard<std::mutex> lock(stage.mutex);
                     if (stage.spare.size() < 16u)
                         stage.spare.push_back(std::move(chunk));
                     stage.busy = false;
-                    wakeIdleAfterDone = stage.idleWaiters > 0u;
                 }
-                if (wakeIdleAfterDone)
-                    stage.idleCv.notify_all();
+                stage.idleCv.notify_all();
             }
         }
 
@@ -423,12 +401,10 @@ namespace ps2x::asyncvif
             for (;;)
             {
                 Job job;
-                bool wakeIdleAfterPop = false;
                 {
                     std::unique_lock<std::mutex> lock(worker.mutex);
                     if (!worker.stop && worker.jobs.empty())
                     {
-                        WaiterCountGuard wg(worker.workWaiters);
                         worker.workCv.wait(lock, [&]
                                            { return worker.stop || !worker.jobs.empty(); });
                     }
@@ -444,10 +420,8 @@ namespace ps2x::asyncvif
                     recomputeOldestLiveFrameLocked(worker.jobs);
                     worker.busy = true;
                     s_vuLiveStage.store("busy", std::memory_order_relaxed);
-                    wakeIdleAfterPop = worker.idleWaiters > 0u;
                 }
-                if (wakeIdleAfterPop)
-                    worker.idleCv.notify_all();
+                worker.idleCv.notify_all();
                 const Clock::time_point jobStart = Clock::now();
                 traceEvent('S');
 #if !defined(__aarch64__) && !defined(_M_ARM64)
@@ -484,15 +458,12 @@ namespace ps2x::asyncvif
                     s_vu1Completed.store(s_vu1CycleReader(), std::memory_order_release);
                 if (job.hasLiveListed)
                 {
-                    bool wakeBeforePublish = false;
                     {
                         std::lock_guard<std::mutex> lock(worker.mutex);
                         s_runningLiveFrame.store(kNoLiveFrame, std::memory_order_release);
                         recomputeOldestLiveFrameLocked(worker.jobs);
-                        wakeBeforePublish = worker.idleWaiters > 0u;
                     }
-                    if (wakeBeforePublish)
-                        worker.idleCv.notify_all();
+                    worker.idleCv.notify_all();
                 }
                 const Clock::time_point pubStart = dpVu ? Clock::now() : Clock::time_point{};
                 publishGif(worker.gif);
@@ -542,17 +513,14 @@ namespace ps2x::asyncvif
                     if (worker.spareItemBags.size() < 32u && job.items.capacity() != 0u)
                         worker.spareItemBags.push_back(std::move(job.items));
                 }
-                bool wakeIdleDone = false;
                 {
                     std::lock_guard<std::mutex> lock(worker.mutex);
                     worker.busy = false;
                     s_vuLiveStage.store("idle", std::memory_order_relaxed);
                     s_runningLiveFrame.store(kNoLiveFrame, std::memory_order_release);
                     recomputeOldestLiveFrameLocked(worker.jobs);
-                    wakeIdleDone = worker.idleWaiters > 0u;
                 }
-                if (wakeIdleDone)
-                    worker.idleCv.notify_all();
+                worker.idleCv.notify_all();
             }
         }
     }
@@ -644,14 +612,11 @@ namespace ps2x::asyncvif
         Worker *worker = s_worker;
         if (!worker)
             return false;
-        bool wakeWorker = false;
         {
             std::lock_guard<std::mutex> lock(worker->gif.mutex);
             s_stallReleaseRequested.store(true, std::memory_order_release);
-            wakeWorker = worker->gif.workWaiters > 0u;
         }
-        if (wakeWorker)
-            worker->gif.workCv.notify_one();
+        worker->gif.workCv.notify_one();
         return true;
     }
 
@@ -784,7 +749,6 @@ namespace ps2x::asyncvif
         // ownedBytes buffer *outside* worker->mutex so VUThread is never blocked behind a multi-MB memcpy/mmap.
         if (job.hasLiveListed && s_queueDepth.load(std::memory_order_relaxed) >= 2u)
             detachLiveListedJob(job);
-        bool wakeWorker = false;
         {
             std::unique_lock<std::mutex> lock(worker->mutex);
             uint32_t maxJobs = g_maxQueuedJobs.load(std::memory_order_relaxed);
@@ -793,7 +757,6 @@ namespace ps2x::asyncvif
             if (worker->jobs.size() >= maxJobs && !worker->stop)
             {
                 const auto waitStart = std::chrono::steady_clock::now();
-                WaiterCountGuard wg(worker->idleWaiters);
                 while (worker->jobs.size() >= maxJobs && !worker->stop)
                 {
                     worker->idleCv.wait_for(lock, std::chrono::milliseconds(5), [&]
@@ -826,10 +789,8 @@ namespace ps2x::asyncvif
             if (godhand::deepprof::active())
                 godhand::deepprof::recordAsyncVifQueue(newDepth, 0u);
             recomputeOldestLiveFrameLocked(worker->jobs);
-            wakeWorker = worker->workWaiters > 0u;
         }
-        if (wakeWorker)
-            worker->workCv.notify_one();
+        worker->workCv.notify_one();
     }
 
     void setQueueLimits(uint32_t maxQueuedJobs, uint32_t maxQueuedGifBytes)
@@ -919,7 +880,6 @@ namespace ps2x::asyncvif
         if (!worker->stop && running != kNoLiveFrame && running <= cutoffFrame)
         {
             const auto waitStart = std::chrono::steady_clock::now();
-            WaiterCountGuard wg(worker->idleWaiters);
             // Never return while VUThread is actively reading un-copied guest RDRAM pointers from this
             // frame half; returning early allows EE to overwrite live DMA/vertex data and corrupts VU1.
             worker->idleCv.wait(lock, [&]
@@ -1025,7 +985,6 @@ namespace ps2x::asyncvif
             std::unique_lock<std::mutex> lock(worker->mutex);
             if (!(worker->jobs.empty() && !worker->busy))
             {
-                WaiterCountGuard wg(worker->idleWaiters);
                 worker->idleCv.wait_for(lock, std::chrono::milliseconds(100), [&]
                                     { return worker->jobs.empty() && !worker->busy; });
             }
@@ -1107,7 +1066,6 @@ namespace ps2x::asyncvif
             std::unique_lock<std::mutex> lock(worker->mutex);
             if (!(worker->jobs.empty() && !worker->busy))
             {
-                WaiterCountGuard wg(worker->idleWaiters);
                 if (!worker->idleCv.wait_until(lock, deadline, [&] { return worker->jobs.empty() && !worker->busy; }))
                     return true;
             }
@@ -1117,7 +1075,6 @@ namespace ps2x::asyncvif
             std::unique_lock<std::mutex> lock(stage.mutex);
             if (!(stage.chunks.empty() && !stage.busy))
             {
-                WaiterCountGuard wg(stage.idleWaiters);
                 if (!stage.idleCv.wait_until(lock, deadline, [&] { return stage.chunks.empty() && !stage.busy; }))
                     return true;
             }
@@ -1135,7 +1092,6 @@ namespace ps2x::asyncvif
         std::unique_lock<std::mutex> lock(worker->mutex);
         if (worker->jobs.size() < maxJobs || worker->stop)
             return false;
-        WaiterCountGuard wg(worker->idleWaiters);
         return !worker->idleCv.wait_for(lock, timeout, [&]
                                         { return worker->stop || worker->jobs.size() < maxJobs; });
     }
@@ -1148,7 +1104,6 @@ namespace ps2x::asyncvif
         std::unique_lock<std::mutex> lock(worker->mutex);
         if (worker->jobs.empty() && !worker->busy)
             return true;
-        WaiterCountGuard wg(worker->idleWaiters);
         return worker->idleCv.wait_for(lock, timeout, [&]
                                         { return worker->jobs.empty() && !worker->busy; });
     }
@@ -1211,7 +1166,6 @@ namespace ps2x::asyncvif
             std::unique_lock<std::mutex> lock(worker->mutex);
             if (!(worker->jobs.empty() && !worker->busy))
             {
-                WaiterCountGuard wg(worker->idleWaiters);
                 worker->idleCv.wait_for(lock, std::chrono::milliseconds(100), [&]
                                     { return worker->jobs.empty() && !worker->busy; });
             }
@@ -1220,7 +1174,6 @@ namespace ps2x::asyncvif
         std::unique_lock<std::mutex> lock(stage.mutex);
         if (!(stage.chunks.empty() && !stage.busy))
         {
-            WaiterCountGuard wg(stage.idleWaiters);
             stage.idleCv.wait_for(lock, std::chrono::milliseconds(100), [&]
                               { return stage.chunks.empty() && !stage.busy; });
         }

@@ -22,6 +22,7 @@
 #include <vector>
 
 extern "C" void godhand_deep_prof_log_note(const char *line);
+extern "C" int godhand_deep_prof_is_in_cutscene();
 
 namespace ps2x::iop::detail
 {
@@ -826,6 +827,23 @@ namespace ps2x::iop::detail
                 return false;
             }
             lastError = kCdvdErrorNone;
+            if (godhand_deep_prof_is_in_cutscene())
+            {
+                static uint32_t s_csReadLogs = 0u;
+                if (s_csReadLogs < 16u)
+                {
+                    ++s_csReadLogs;
+                    uint32_t nz = 0u;
+                    const size_t probe = std::min<size_t>(bytes.size(), 256u);
+                    for (size_t i = 0u; i < probe; ++i)
+                        nz |= bytes[i];
+                    char nbuf[176];
+                    std::snprintf(nbuf, sizeof(nbuf),
+                                  "[iop-cd-cs] read lsn=%u sec=%u dst=0x%x head_nz=%d",
+                                  lsn, sectors, destination, nz != 0u ? 1 : 0);
+                    godhand_deep_prof_log_note(nbuf);
+                }
+            }
             return true;
         }
 

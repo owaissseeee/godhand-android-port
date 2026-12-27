@@ -51,7 +51,6 @@ object NativeBridge {
     external fun setEmulationPaused(paused: Boolean)
     external fun setAsyncVifQueueLimits(maxJobs: Int, maxGifBytes: Int)
     external fun getAsyncVifQueueDepth(): Int
-    external fun setDisableNativeAudioHle(disabled: Boolean)
     external fun getLastFrameWorkDurationNanos(): Long
     external fun getLastSpikeReport(): String?
     external fun setSpikeLoggingEnabled(enabled: Boolean)

@@ -93,6 +93,7 @@ class TouchControllerOverlay(context: Context) : View(context) {
     var onQuickSaveClicked: (() -> Unit)? = null
     var onQuickLoadClicked: (() -> Unit)? = null
     var onSaveEditLayout: ((Map<String, SettingsRepository.ButtonLayout>) -> Unit)? = null
+    var onEditModeChanged: ((Boolean) -> Unit)? = null
     var onBackTriggered: (() -> Unit)? = null
 
     // Controller Configuration State
@@ -858,6 +859,7 @@ class TouchControllerOverlay(context: Context) : View(context) {
         rightStickX = 0f
         rightStickY = 0f
         NativeBridge.updatePadState(0, 0f, 0f, 0f, 0f)
+        onEditModeChanged?.invoke(true)
         invalidate()
     }
 
@@ -873,6 +875,7 @@ class TouchControllerOverlay(context: Context) : View(context) {
         }
         isEditMode = false
         selectedElementId = null
+        onEditModeChanged?.invoke(false)
         invalidate()
     }
 

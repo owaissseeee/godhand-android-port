@@ -8,6 +8,7 @@
 #include "common/DynamicLibrary.h"
 #include "common/Error.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -55,7 +56,13 @@ namespace
 	std::string s_custom_driver_name;
 	std::string s_custom_redirect_dir;
 	std::string s_custom_hook_lib_dir;
+	std::atomic<bool> s_custom_driver_loaded{false};
 } // namespace
+
+bool Vulkan::IsCustomDriverLoaded()
+{
+	return s_custom_driver_loaded.load(std::memory_order_acquire);
+}
 
 void Vulkan::SetCustomDriverPath(const char* driver_dir, const char* driver_name,
 	const char* redirect_dir, const char* hook_lib_dir)
@@ -150,6 +157,7 @@ bool Vulkan::LoadVulkanLibrary(Error* error)
 	// above already logged the cause.
 	if (TryOpenAdrenotoolsDriver(s_vulkan_library, error))
 	{
+		s_custom_driver_loaded.store(true, std::memory_order_release);
 		Error::Clear(error);
 	}
 	else
@@ -158,8 +166,17 @@ bool Vulkan::LoadVulkanLibrary(Error* error)
 	if (!s_vulkan_library.Open(DynamicLibrary::GetVersionedFilename("vulkan", 1).c_str(), error) &&
 		!s_vulkan_library.Open(DynamicLibrary::GetVersionedFilename("vulkan").c_str(), error))
 	{
+#if defined(__ANDROID__)
+		s_custom_driver_loaded.store(false, std::memory_order_release);
+#endif
 		return false;
 	}
+#if defined(__ANDROID__)
+	else
+	{
+		s_custom_driver_loaded.store(false, std::memory_order_release);
+	}
+#endif
 #endif
 
 	bool required_functions_missing = false;

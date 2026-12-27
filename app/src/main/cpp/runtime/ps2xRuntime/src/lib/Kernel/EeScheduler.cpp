@@ -29,6 +29,11 @@ extern "C" void godhand_set_emulation_paused(bool paused)
         g_emulationPauseCv.notify_all();
 }
 
+extern "C" void godhand_notify_pause_cv()
+{
+    g_emulationPauseCv.notify_all();
+}
+
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ps2_async_vif.h"
@@ -563,6 +568,16 @@ void EeScheduler::run()
                 while (g_perfEmulationPaused.load(std::memory_order_acquire) &&
                        !m_stopRequested.load(std::memory_order_acquire))
                 {
+                    pauseLock.unlock();
+                    if (serviceStateRequests())
+                    {
+                        pauseLock.lock();
+                        continue;
+                    }
+                    pauseLock.lock();
+                    if (!g_perfEmulationPaused.load(std::memory_order_acquire) ||
+                        m_stopRequested.load(std::memory_order_acquire))
+                        break;
                     g_emulationPauseCv.wait_for(pauseLock, std::chrono::milliseconds(100));
                 }
             }

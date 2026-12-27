@@ -74,6 +74,9 @@ extern "C" void SetAudioStreamBufferSizeDefault(int size);
 #endif
 
 #if GODHAND_HAS_VU1_PROGRAMS
+namespace kamite {
+    void installFps60TurnHooks(PS2Runtime &runtime);
+}
 void registerGeneratedVu1Programs(); // generated/vu1/vu1_programs.cpp (VU1 microcode compiled ahead of time)
 #endif
 
@@ -1026,6 +1029,7 @@ void bootAndroidRuntime(ANativeWindow* win, int width, int height, int rendererI
 
     godhand::mobile::applyPatches(runtime.memory().getRDRAM(), fpsIdx, aspectIdx, static_cast<float>(scale));
     kamite::native::installFromEnvironment(runtime);
+    kamite::installFps60TurnHooks(runtime);
     godhand_deep_prof_register_table();
 
     godhand_set_thread_affinity_and_priority("HostPump", 0, 1, 0);

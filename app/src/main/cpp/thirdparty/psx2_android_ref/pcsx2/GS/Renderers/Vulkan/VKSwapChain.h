@@ -91,6 +91,7 @@ public:
 
 	__fi VkFormat GetTextureFormat() const;
 	__fi VkSurfaceTransformFlagBitsKHR GetTransform() const { return m_transform; }
+	bool HasTransformChanged() const;
 	VkResult AcquireNextImage();
 	void ReleaseCurrentImage();
 	void ResetImageAcquireResult();
@@ -120,6 +121,8 @@ private:
 	};
 
 	WindowInfo m_window_info;
+	u32 m_logical_width = 0;
+	u32 m_logical_height = 0;
 
 	VkSurfaceKHR m_surface = VK_NULL_HANDLE;
 	VkSwapchainKHR m_swap_chain = VK_NULL_HANDLE;

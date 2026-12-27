@@ -135,7 +135,6 @@ object DeepProfilerExporter {
         s.put("smoke_filter", settings.smokeFilterIdx)
         s.put("dev_max_queued_jobs", settings.devMaxQueuedJobs)
         s.put("dev_max_queued_gif_kb", settings.devMaxQueuedGifKb)
-        s.put("dev_disable_native_audio_hle", settings.devDisableNativeAudioHle)
         s.put("deep_prof_enabled", settings.deepProfilerEnabled)
         s.put("deep_prof_flags", settings.deepProfilerFlags())
         j.put("settings", s)

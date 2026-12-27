@@ -389,11 +389,6 @@ class SettingsRepository(context: Context) {
         get() = getSafeInt("dev_max_queued_gif_kb", 6144).coerceIn(512, 32768)
         set(value) = putInt("dev_max_queued_gif_kb", value.coerceIn(512, 32768))
 
-    // Temporary A/B toggle for cutscene voice diagnostics (false = native audio HLE enabled, true = disabled on relaunch)
-    var devDisableNativeAudioHle: Boolean
-        get() = prefs.getBoolean("dev_disable_native_audio_hle", false)
-        set(value) = putBoolean("dev_disable_native_audio_hle", value)
-
     // --- Deep Profiler (Default OFF — zero overhead when disabled) ---
     var deepProfilerEnabled: Boolean
         get() = prefs.getBoolean("deep_profiler_enabled", false)

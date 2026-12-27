@@ -15,6 +15,8 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+extern "C" void godhand_notify_pause_cv();
+
 namespace godhand {
 
 extern PS2Runtime* getActiveRuntime();
@@ -43,6 +45,7 @@ bool saveState(int slot, const std::string& directoryPath) {
     LOGI("Queueing safe save state slot %d to %s...", slot, filePath.c_str());
 
     ps2x::savestate::requestSave(filePath);
+    godhand_notify_pause_cv();
     return true;
 }
 
@@ -64,6 +67,7 @@ bool loadState(int slot, const std::string& directoryPath) {
     LOGI("Queueing safe load state slot %d from %s...", slot, filePath.c_str());
     AzelCharacterManager::instance().onGuestReset();
     ps2x::savestate::requestLoad(filePath);
+    godhand_notify_pause_cv();
     return true;
 }
 

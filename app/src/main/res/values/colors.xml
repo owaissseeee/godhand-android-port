@@ -1,14 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFD4AF37</color>
-    <color name="purple_500">#FF991B1B</color>
-    <color name="purple_700">#FF09090B</color>
-    <color name="teal_200">#FFF59E0B</color>
-    <color name="teal_700">#FFB45309</color>
+    <color name="purple_200">#FFD89B34</color>
+    <color name="purple_500">#FFC93B2B</color>
+    <color name="purple_700">#FF14100D</color>
+    <color name="teal_200">#FFD89B34</color>
+    <color name="teal_700">#FFA6721F</color>
     <color name="black">#FF000000</color>
-    <color name="white">#FFFFFFFF</color>
-    <color name="gh_obsidian">#FF09090B</color>
-    <color name="gh_surface">#FF121318</color>
-    <color name="gh_gold">#FFD4AF37</color>
-    <color name="gh_crimson">#FF991B1B</color>
+    <color name="white">#FFF2E6CE</color>
+
+    <!-- God Hand palette tokens -->
+    <color name="gh_obsidian">#FF14100D</color>
+    <color name="gh_sidebar">#FF1B1511</color>
+    <color name="gh_surface">#FF231C16</color>
+    <color name="gh_divider">#FF342A22</color>
+    <color name="gh_ink">#FFF2E6CE</color>
+    <color name="gh_ink_muted">#FFB5A58E</color>
+    <color name="gh_ink_subtle">#FF8C7C67</color>
+    <color name="gh_gold">#FFD89B34</color>
+    <color name="gh_crimson">#FFC93B2B</color>
+    <color name="gh_crimson_pressed">#FFA52D20</color>
 </resources>

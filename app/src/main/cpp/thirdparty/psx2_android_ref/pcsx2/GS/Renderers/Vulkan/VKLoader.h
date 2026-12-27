@@ -108,5 +108,8 @@ namespace Vulkan
 	/// Pass empty strings to revert to the system loader on next load.
 	void SetCustomDriverPath(const char* driver_dir, const char* driver_name,
 		const char* redirect_dir, const char* hook_lib_dir);
+	/// Returns true when the currently loaded Vulkan library came from a custom
+	/// adrenotools driver rather than the system Android Vulkan loader.
+	bool IsCustomDriverLoaded();
 #endif
 } // namespace Vulkan

@@ -507,7 +507,7 @@ class MainActivity : ComponentActivity() {
                         binding.godHandTitleLogo.visibility = View.VISIBLE
                         binding.godHandTitleText.visibility = View.GONE
                         binding.godHandSubtitleText.visibility = View.VISIBLE
-                        binding.godHandSubtitleText.text = "PORT BY OWAISSSEEEE • PS2 STATIC RECOMPILATION"
+                        binding.godHandSubtitleText.text = "Android port"
                         logoLoaded = true
                     }
                 }
@@ -555,7 +555,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setupMenuButtons() {
-        // 1. PLAY BUTTON
+        com.owaissseeee.godhand.ui.UiTokens.attachPressScale(binding.btnMenuPlay)
+        com.owaissseeee.godhand.ui.UiTokens.attachPressScale(binding.btnMenuSettings)
+        com.owaissseeee.godhand.ui.UiTokens.attachPressScale(binding.btnMenuQuit)
+
+        // 1. Play
         binding.btnMenuPlay.setOnClickListener {
             if (isProcessingIso) return@setOnClickListener
             if (processor.isCacheReady() && isShaderCacheReady()) {
@@ -631,33 +635,32 @@ class MainActivity : ComponentActivity() {
             val root = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundResource(R.drawable.dialog_god_hand_bg)
-                setPadding(32, 28, 32, 28)
+                setPadding(26.dpToPx(), 22.dpToPx(), 26.dpToPx(), 20.dpToPx())
                 layoutParams = LinearLayout.LayoutParams(
-                    (resources.displayMetrics.widthPixels * 0.85f).toInt().coerceAtMost(540),
+                    (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtMost(500.dpToPx()),
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
 
             val title = TextView(this@MainActivity).apply {
-                text = "⚔ GOD HAND ISO REQUIRED"
+                text = "Select God Hand ISO"
                 textSize = 18f
-                setTextColor(0xFFF59E0B.toInt())
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                letterSpacing = 0.05f
+                setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             }
 
             val desc = TextView(this@MainActivity).apply {
-                text = "No God Hand PS2 ISO detected.\nPlease select your God Hand (.ISO) file to extract assets and initialize shader caches."
+                text = "No game image was found yet. Choose your God Hand (USA) .iso file to prepare game data."
                 textSize = 13.5f
-                setTextColor(0xFFE2E8F0.toInt())
-                setPadding(0, 12, 0, 24)
+                setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK_MUTED)
+                setPadding(0, 8.dpToPx(), 0, 20.dpToPx())
             }
 
             val btnSelect = Button(this@MainActivity).apply {
-                text = "SELECT .ISO FILE"
+                text = "Choose .iso file"
                 textSize = 14f
-                setTextColor(0xFFFFFFFF.toInt())
-                setBackgroundResource(R.drawable.btn_god_hand_primary)
+                stateListAnimator = null
+                com.owaissseeee.godhand.ui.UiTokens.stylePrimaryButton(this, this@MainActivity)
                 setOnClickListener {
                     isProcessingIso = true
                     isoPromptDialog?.dismiss()
@@ -667,10 +670,10 @@ class MainActivity : ComponentActivity() {
             }
 
             val btnQuit = Button(this@MainActivity).apply {
-                text = "QUIT"
-                textSize = 13f
-                setTextColor(0xFFCBD5E1.toInt())
-                setBackgroundResource(R.drawable.btn_god_hand_secondary)
+                text = "Quit"
+                textSize = 13.5f
+                stateListAnimator = null
+                com.owaissseeee.godhand.ui.UiTokens.styleSecondaryButton(this, this@MainActivity, textColor = com.owaissseeee.godhand.ui.UiTokens.INK_MUTED)
                 setOnClickListener {
                     dismiss()
                     finishAffinity()
@@ -680,11 +683,11 @@ class MainActivity : ComponentActivity() {
             root.addView(title)
             root.addView(desc)
             root.addView(btnSelect, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 52.dpToPx()
+                LinearLayout.LayoutParams.MATCH_PARENT, 46.dpToPx()
             ))
             root.addView(btnQuit, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 48.dpToPx()
-            ).apply { setMargins(0, 10, 0, 0) })
+                LinearLayout.LayoutParams.MATCH_PARENT, 42.dpToPx()
+            ).apply { setMargins(0, 8.dpToPx(), 0, 0) })
 
             setOnDismissListener {
                 isoPromptDialog = null
@@ -692,6 +695,7 @@ class MainActivity : ComponentActivity() {
 
             setContentView(root)
             show()
+            com.owaissseeee.godhand.ui.UiTokens.animateDialogOpen(root)
         }
     }
 
@@ -709,31 +713,33 @@ class MainActivity : ComponentActivity() {
             val root = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundResource(R.drawable.dialog_god_hand_bg)
-                setPadding(32, 28, 32, 28)
+                setPadding(26.dpToPx(), 22.dpToPx(), 26.dpToPx(), 22.dpToPx())
                 layoutParams = LinearLayout.LayoutParams(
-                    (resources.displayMetrics.widthPixels * 0.85f).toInt().coerceAtMost(540),
+                    (resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtMost(500.dpToPx()),
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
 
             val title = TextView(this@MainActivity).apply {
-                text = "⚡ PREPARING GOD HAND"
+                text = "Preparing God Hand"
                 textSize = 17f
-                setTextColor(0xFFF59E0B.toInt())
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK)
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             }
 
             progressDialogLabel = TextView(this@MainActivity).apply {
                 text = titleText
                 textSize = 13f
-                setTextColor(0xFFE2E8F0.toInt())
-                setPadding(0, 12, 0, 16)
+                setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK_MUTED)
+                setPadding(0, 8.dpToPx(), 0, 16.dpToPx())
             }
 
             progressDialogBar = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
                 isIndeterminate = false
                 max = 100
                 progress = 0
+                progressTintList = android.content.res.ColorStateList.valueOf(com.owaissseeee.godhand.ui.UiTokens.BRASS)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF3A3129.toInt())
             }
 
             root.addView(title)
@@ -742,6 +748,7 @@ class MainActivity : ComponentActivity() {
 
             setContentView(root)
             show()
+            com.owaissseeee.godhand.ui.UiTokens.animateDialogOpen(root)
         }
     }
 
@@ -854,8 +861,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateBottomBadge() {
-        val soc = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE
-        binding.tvBottomBadge.text = "v2.3 • $soc • Vulkan PCSX2-GS • ARM64"
+        val soc = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}".trim() else Build.HARDWARE
+        val renderer = if (settings.rendererIdx == 1) "OpenGL ES" else "Vulkan"
+        binding.tvBottomBadge.text = "v2.3 · Made by owaissseeee · $soc · $renderer"
     }
 
     private fun Int.dpToPx(): Int {

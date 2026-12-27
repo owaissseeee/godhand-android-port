@@ -38,12 +38,17 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 extern "C" float godhand_get_bgm_volume();
 extern "C" void godhand_reassert_thread_affinities();
 
 extern "C" void ps2x_ee_begin_cheap_guest_work() noexcept;
 extern "C" void ps2x_ee_end_cheap_guest_work() noexcept;
+extern "C" void godhand_deep_prof_log_note(const char *line);
+extern "C" int godhand_deep_prof_is_in_cutscene();
 
 namespace godhand
 {
@@ -1635,6 +1640,52 @@ namespace godhand
         // Combat roulette timer freeze & pacing are handled in func_00114608 (0x1147CC) and func_00145238 (0x14530C).
 
         // CRI ADX Stream Volume Hook 1-channel (0x00373FF0)
+        // Per-bank cutscene trace state so BGM fade-outs (bank=0x80) never crowd out voice streams (bank=0x81).
+        struct CutsceneAudioTraceState
+        {
+            uint32_t epoch = 0u;
+            uint32_t vol1PerBank[4] = {};
+            uint32_t vol1ChgPerBank[4] = {};
+            float lastVol1Asked[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+            uint32_t volNPerBank[4] = {};
+            uint32_t bgmSetupCount = 0u;
+            uint32_t adxtStartCount = 0u;
+            uint32_t adxtStopCount = 0u;
+            uint32_t adxtPauseCount = 0u;
+            uint32_t adxtExecChangeCount = 0u;
+            uint32_t execHandle[4] = {};
+            uint64_t execLastSig[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+            uint32_t execCalls[4] = {};
+            uint32_t bgmLoadChangeCount = 0u;
+            uint32_t lastLoadBits[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+            bool wasInCutscene = false;
+
+            void syncCutscene(bool inCutscene)
+            {
+                if (inCutscene && !wasInCutscene)
+                {
+                    ++epoch;
+                    std::fill(std::begin(vol1PerBank), std::end(vol1PerBank), 0u);
+                    std::fill(std::begin(vol1ChgPerBank), std::end(vol1ChgPerBank), 0u);
+                    std::fill(std::begin(lastVol1Asked), std::end(lastVol1Asked), -1.0f);
+                    std::fill(std::begin(volNPerBank), std::end(volNPerBank), 0u);
+                    bgmSetupCount = 0u;
+                    adxtStartCount = 0u;
+                    adxtStopCount = 0u;
+                    adxtPauseCount = 0u;
+                    adxtExecChangeCount = 0u;
+                    std::fill(std::begin(execHandle), std::end(execHandle), 0u);
+                    std::fill(std::begin(execLastSig), std::end(execLastSig), ~0ull);
+                    std::fill(std::begin(execCalls), std::end(execCalls), 0u);
+                    bgmLoadChangeCount = 0u;
+                    lastLoadBits[0] = 0xFFFFFFFFu;
+                    lastLoadBits[1] = 0xFFFFFFFFu;
+                }
+                wasInCutscene = inCutscene;
+            }
+        };
+        static CutsceneAudioTraceState s_csAudioTrace;
+
         if (runtime.hasFunction(kStreamVolume1))
         {
             s_origStreamVolume1 = runtime.lookupFunction(kStreamVolume1);
@@ -1649,6 +1700,30 @@ namespace godhand
 
                     const bool music = isMusicNode(rdram, node);
                     const float gain = (music ? s_musicGain : s_voicesGain).load(std::memory_order_relaxed);
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs)
+                    {
+                        int32_t bank = 0;
+                        if (rdram && node < 0x02000000u - 0x90u)
+                            std::memcpy(&bank, rdram + node + 0x8Cu, sizeof(bank));
+                        const uint32_t bucket = (bank == 0x80) ? 0u : (bank == 0x81) ? 1u : (bank == 0x82) ? 2u : 3u;
+                        const bool changed = (asked != s_csAudioTrace.lastVol1Asked[bucket]);
+                        if (s_csAudioTrace.vol1PerBank[bucket] < 16u ||
+                            (changed && s_csAudioTrace.vol1ChgPerBank[bucket] < 8u))
+                        {
+                            if (s_csAudioTrace.vol1PerBank[bucket] < 16u)
+                                ++s_csAudioTrace.vol1PerBank[bucket];
+                            else
+                                ++s_csAudioTrace.vol1ChgPerBank[bucket];
+                            s_csAudioTrace.lastVol1Asked[bucket] = asked;
+                            char nbuf[176];
+                            std::snprintf(nbuf, sizeof(nbuf),
+                                          "[adx-cs] vol1 node=0x%08x bank=0x%x cat=%u music=%d asked=%.3f gain=%.3f",
+                                          node, static_cast<unsigned>(bank), category, music ? 1 : 0, asked, gain);
+                            godhand_deep_prof_log_note(nbuf);
+                        }
+                    }
 
                     ctx->f[12] = asked * gain;
                     if (s_origStreamVolume1)
@@ -1678,6 +1753,24 @@ namespace godhand
 
                     const bool music = isMusicNode(rdram, node);
                     const float gain = (music ? s_musicGain : s_voicesGain).load(std::memory_order_relaxed);
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs)
+                    {
+                        int32_t bank = 0;
+                        if (rdram && node < 0x02000000u - 0x90u)
+                            std::memcpy(&bank, rdram + node + 0x8Cu, sizeof(bank));
+                        const uint32_t bucket = (bank == 0x80) ? 0u : (bank == 0x81) ? 1u : (bank == 0x82) ? 2u : 3u;
+                        if (s_csAudioTrace.volNPerBank[bucket] < 16u)
+                        {
+                            ++s_csAudioTrace.volNPerBank[bucket];
+                            char nbuf[184];
+                            std::snprintf(nbuf, sizeof(nbuf),
+                                          "[adx-cs] volN node=0x%08x bank=0x%x cat=%u ch=%d music=%d asked=%.3f gain=%.3f",
+                                          node, static_cast<unsigned>(bank), category, channel, music ? 1 : 0, asked, gain);
+                            godhand_deep_prof_log_note(nbuf);
+                        }
+                    }
 
                     ctx->f[12] = asked * gain;
                     if (s_origStreamVolumeN)
@@ -1691,6 +1784,410 @@ namespace godhand
                 },
                 ReplacementStatus::Native,
                 "CRI ADX multi-channel stream volume scaling");
+        }
+
+        // Cutscene-gated stream setup & ADXT diagnostics (zero overhead outside cutscenes).
+        constexpr uint32_t kBgmNodeSetup = 0x002CC728u;
+        if (runtime.hasFunction(kBgmNodeSetup))
+        {
+            static GuestFunction s_origBgmNodeSetup = runtime.lookupFunction(kBgmNodeSetup);
+            FunctionHooks::instance().replace(
+                kBgmNodeSetup,
+                "cSndBgmNode_Setup_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    const uint32_t node = GPR_U32(ctx, 4);
+                    const int32_t bank = GPR_S32(ctx, 5);
+                    const uint32_t reqPtr = GPR_U32(ctx, 6);
+                    const uint32_t flags = GPR_U32(ctx, 7);
+                    int32_t reqNo = -1, state = -1, param = 0;
+                    if (inCs && rdram && reqPtr >= 0x100000u && reqPtr < 0x02000000u - 16u)
+                    {
+                        std::memcpy(&reqNo, rdram + reqPtr + 0u, sizeof(reqNo));
+                        std::memcpy(&state, rdram + reqPtr + 4u, sizeof(state));
+                        std::memcpy(&param, rdram + reqPtr + 8u, sizeof(param));
+                    }
+                    if (s_origBgmNodeSetup)
+                        s_origBgmNodeSetup(rdram, ctx, rt);
+                    if (inCs && s_csAudioTrace.bgmSetupCount < 24u)
+                    {
+                        ++s_csAudioTrace.bgmSetupCount;
+                        char nbuf[192];
+                        std::snprintf(nbuf, sizeof(nbuf),
+                                      "[adx-cs] bgmSetup node=0x%08x bank=%d req=%d st=%d param=%d fl=0x%x ret=%d",
+                                      node, bank, reqNo, state, param, flags, GPR_S32(ctx, 2));
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                },
+                ReplacementStatus::Native,
+                "Cutscene BGM/voice node setup diagnostic");
+        }
+
+        auto installAdxtTrace = [&](uint32_t addr, const char *name, const char *tag) {
+            if (!runtime.hasFunction(addr)) return;
+            static GuestFunction s_origList[4] = {};
+            static const char *s_tagList[4] = {};
+            static size_t s_slot = 0u;
+            const size_t idx = s_slot++;
+            if (idx >= 4u) return;
+            s_origList[idx] = runtime.lookupFunction(addr);
+            s_tagList[idx] = tag;
+            switch (idx)
+            {
+            case 0:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs && s_csAudioTrace.adxtStartCount < 24u)
+                    {
+                        ++s_csAudioTrace.adxtStartCount;
+                        char nbuf[192];
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-cs] %s stm=0x%08x sj=0x%08x ra=0x%08x",
+                                      s_tagList[0], GPR_U32(ctx, 4), GPR_U32(ctx, 5), GPR_U32(ctx, 31));
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                    if (s_origList[0]) s_origList[0](rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT start diagnostic");
+                break;
+            case 1:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs && s_csAudioTrace.adxtStartCount < 24u)
+                    {
+                        ++s_csAudioTrace.adxtStartCount;
+                        const uint32_t h = GPR_U32(ctx, 4);
+                        char nbuf[256];
+                        if (rdram && h >= 0x100000u && h < 0x02000000u - 0xB0u)
+                        {
+                            uint32_t dec = 0u, stm = 0u, rna = 0u, sj = 0u;
+                            std::memcpy(&dec, rdram + h + 0x04u, sizeof(dec));
+                            std::memcpy(&stm, rdram + h + 0x08u, sizeof(stm));
+                            std::memcpy(&rna, rdram + h + 0x0Cu, sizeof(rna));
+                            std::memcpy(&sj, rdram + h + 0x10u, sizeof(sj));
+                            std::snprintf(nbuf, sizeof(nbuf),
+                                          "[adx-cs] %s h=0x%08x a1=0x%x a2=0x%x a3=0x%x ra=0x%08x hdr=%02x.%02x.%02x.%02x dec=0x%08x stm=0x%08x rna=0x%08x sj=0x%08x p=%u",
+                                          s_tagList[1], h, GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 7), GPR_U32(ctx, 31),
+                                          rdram[h + 0u], rdram[h + 1u], rdram[h + 2u], rdram[h + 3u],
+                                          dec, stm, rna, sj, static_cast<unsigned>(rdram[h + 0xACu]));
+                        }
+                        else
+                        {
+                            std::snprintf(nbuf, sizeof(nbuf), "[adx-cs] %s h=0x%08x a1=0x%x a2=0x%x a3=0x%x ra=0x%08x",
+                                          s_tagList[1], h, GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 7), GPR_U32(ctx, 31));
+                        }
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                    if (s_origList[1]) s_origList[1](rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT start diagnostic");
+                break;
+            case 2:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs && s_csAudioTrace.adxtStartCount < 24u)
+                    {
+                        ++s_csAudioTrace.adxtStartCount;
+                        char nbuf[192];
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-cs] %s h=0x%08x sj=0x%08x ra=0x%08x",
+                                      s_tagList[2], GPR_U32(ctx, 4), GPR_U32(ctx, 5), GPR_U32(ctx, 31));
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                    if (s_origList[2]) s_origList[2](rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT start diagnostic");
+                break;
+            case 3:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs && s_csAudioTrace.adxtStartCount < 24u)
+                    {
+                        ++s_csAudioTrace.adxtStartCount;
+                        char nbuf[192];
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-cs] %s h=0x%08x afs=0x%08x idx=%u ra=0x%08x",
+                                      s_tagList[3], GPR_U32(ctx, 4), GPR_U32(ctx, 5), GPR_U32(ctx, 6), GPR_U32(ctx, 31));
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                    if (s_origList[3]) s_origList[3](rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT start diagnostic");
+                break;
+            }
+        };
+        installAdxtTrace(0x00328E38u, "ADXSTM_SetSj_trace", "ADXSTM_SetSj");
+        installAdxtTrace(0x00329C68u, "adxt_start_stm_trace", "start_stm");
+        installAdxtTrace(0x00329D78u, "adxt_StartSj_trace", "StartSj");
+        installAdxtTrace(0x0032A160u, "adxt_StartMemIdx_trace", "StartMemIdx");
+
+        // CRI ADX error reporters (always active, capped to keep logs clean & pure ASCII).
+        static uint32_t s_adxErrLogCount = 0u;
+        constexpr uint32_t kAdxErr1 = 0x0033F130u;
+        if (runtime.hasFunction(kAdxErr1))
+        {
+            static GuestFunction s_origAdxErr1 = runtime.lookupFunction(kAdxErr1);
+            FunctionHooks::instance().replace(
+                kAdxErr1,
+                "ADXERR_Error1_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    if (s_adxErrLogCount < 24u)
+                    {
+                        ++s_adxErrLogCount;
+                        const std::string msg = readGuestString(rdram, GPR_U32(ctx, 4), 120u);
+                        char nbuf[256];
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-err] err1 ra=0x%08x msg=\"%s\"",
+                                      GPR_U32(ctx, 31), msg.c_str());
+                        godhand_deep_prof_log_note(nbuf);
+#if defined(__ANDROID__)
+                        __android_log_print(ANDROID_LOG_WARN, "GodHandRecomp", "%s", nbuf);
+#endif
+                    }
+                    if (s_origAdxErr1) s_origAdxErr1(rdram, ctx, rt);
+                },
+                ReplacementStatus::Native,
+                "CRI ADX error message diagnostic");
+        }
+
+        static uint32_t s_adxErr2LogCount = 0u;
+        constexpr uint32_t kAdxErr2 = 0x0033F1A8u;
+        if (runtime.hasFunction(kAdxErr2))
+        {
+            static GuestFunction s_origAdxErr2 = runtime.lookupFunction(kAdxErr2);
+            FunctionHooks::instance().replace(
+                kAdxErr2,
+                "ADXERR_Error2_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    if (s_adxErr2LogCount < 24u)
+                    {
+                        ++s_adxErr2LogCount;
+                        const std::string fmt = readGuestString(rdram, GPR_U32(ctx, 4), 120u);
+                        const std::string arg = readGuestString(rdram, GPR_U32(ctx, 5), 120u);
+                        char nbuf[320];
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-err] err2 ra=0x%08x fmt=\"%s\" arg=\"%s\"",
+                                      GPR_U32(ctx, 31), fmt.c_str(), arg.c_str());
+                        godhand_deep_prof_log_note(nbuf);
+#if defined(__ANDROID__)
+                        __android_log_print(ANDROID_LOG_WARN, "GodHandRecomp", "%s", nbuf);
+#endif
+                    }
+                    if (s_origAdxErr2) s_origAdxErr2(rdram, ctx, rt);
+                },
+                ReplacementStatus::Native,
+                "CRI ADX formatted error message diagnostic");
+        }
+
+        // Cutscene-gated ADXT stop diagnostics (captures error stops from func_0032C5F8 and normal stops).
+        auto installAdxtStopTrace = [&](uint32_t addr, const char *name, const char *tag, uint32_t skipRa) {
+            if (!runtime.hasFunction(addr)) return;
+            static GuestFunction s_origStopList[3] = {};
+            static const char *s_stopTagList[3] = {};
+            static uint32_t s_stopSkipRa[3] = {};
+            static size_t s_stopSlot = 0u;
+            const size_t idx = s_stopSlot++;
+            if (idx >= 3u) return;
+            s_origStopList[idx] = runtime.lookupFunction(addr);
+            s_stopTagList[idx] = tag;
+            s_stopSkipRa[idx] = skipRa;
+            auto dispatchStop = [](size_t slot, uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                s_csAudioTrace.syncCutscene(inCs);
+                const uint32_t ra = GPR_U32(ctx, 31);
+                if (inCs && (s_stopSkipRa[slot] == 0u || ra != s_stopSkipRa[slot]) && s_csAudioTrace.adxtStopCount < 24u)
+                {
+                    ++s_csAudioTrace.adxtStopCount;
+                    const uint32_t h = GPR_U32(ctx, 4);
+                    char nbuf[256];
+                    if (rdram && h >= 0x100000u && h < 0x02000000u - 0xB0u)
+                    {
+                        uint32_t dec = 0u, stm = 0u, sj = 0u;
+                        std::memcpy(&dec, rdram + h + 0x04u, sizeof(dec));
+                        std::memcpy(&stm, rdram + h + 0x08u, sizeof(stm));
+                        std::memcpy(&sj, rdram + h + 0x10u, sizeof(sj));
+                        std::snprintf(nbuf, sizeof(nbuf),
+                                      "[adx-cs] %s h=0x%08x ra=0x%08x hdr=%02x.%02x.%02x.%02x dec=0x%08x stm=0x%08x sj=0x%08x",
+                                      s_stopTagList[slot], h, ra,
+                                      rdram[h + 0u], rdram[h + 1u], rdram[h + 2u], rdram[h + 3u],
+                                      dec, stm, sj);
+                    }
+                    else
+                    {
+                        std::snprintf(nbuf, sizeof(nbuf), "[adx-cs] %s h=0x%08x ra=0x%08x",
+                                      s_stopTagList[slot], h, ra);
+                    }
+                    godhand_deep_prof_log_note(nbuf);
+                }
+                if (s_origStopList[slot]) s_origStopList[slot](rdram, ctx, rt);
+            };
+            static decltype(dispatchStop) s_dispatchStop = dispatchStop;
+            switch (idx)
+            {
+            case 0:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    s_dispatchStop(0u, rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT stop diagnostic");
+                break;
+            case 1:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    s_dispatchStop(1u, rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT stop diagnostic");
+                break;
+            case 2:
+                FunctionHooks::instance().replace(addr, name, [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    s_dispatchStop(2u, rdram, ctx, rt);
+                }, ReplacementStatus::Native, "Cutscene ADXT stop diagnostic");
+                break;
+            }
+        };
+        installAdxtStopTrace(0x00329E08u, "ADXT_Stop_trace", "stop_329E08", 0u);
+        installAdxtStopTrace(0x00329EA8u, "ADXT_ErrStop_trace", "stop_329EA8", 0u);
+        installAdxtStopTrace(0x00329ED8u, "ADXT_StopInner_trace", "stop_329ED8", 0x00329EC4u);
+
+        // Cutscene-gated ADXT_Pause (0x0032B340) trace.
+        constexpr uint32_t kAdxtPause = 0x0032B340u;
+        if (runtime.hasFunction(kAdxtPause))
+        {
+            static GuestFunction s_origAdxtPause = runtime.lookupFunction(kAdxtPause);
+            FunctionHooks::instance().replace(
+                kAdxtPause,
+                "ADXT_Pause_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    if (inCs && s_csAudioTrace.adxtPauseCount < 24u)
+                    {
+                        ++s_csAudioTrace.adxtPauseCount;
+                        const uint32_t h = GPR_U32(ctx, 4);
+                        const int32_t sw = GPR_S32(ctx, 5);
+                        int prevPa = -1, st = -1;
+                        if (rdram && h >= 0x100000u && h < 0x02000000u - 0x80u)
+                        {
+                            prevPa = rdram[h + 0x72u];
+                            st = rdram[h + 0x01u];
+                        }
+                        char nbuf[192];
+                        std::snprintf(nbuf, sizeof(nbuf),
+                                      "[adx-cs] pause h=0x%08x sw=%d prev=%d st=%d ra=0x%08x",
+                                      h, sw, prevPa, st, GPR_U32(ctx, 31));
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                    if (s_origAdxtPause) s_origAdxtPause(rdram, ctx, rt);
+                },
+                ReplacementStatus::Native,
+                "Cutscene ADXT pause diagnostic");
+        }
+
+        // Cutscene-gated ADXT_ExecHndl (0x0032C5F8) state-transition & periodic snapshot trace.
+        constexpr uint32_t kAdxtExecHndl = 0x0032C5F8u;
+        if (runtime.hasFunction(kAdxtExecHndl))
+        {
+            static GuestFunction s_origAdxtExecHndl = runtime.lookupFunction(kAdxtExecHndl);
+            FunctionHooks::instance().replace(
+                kAdxtExecHndl,
+                "ADXT_ExecHndl_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    const uint32_t h = GPR_U32(ctx, 4);
+                    if (s_origAdxtExecHndl) s_origAdxtExecHndl(rdram, ctx, rt);
+                    if (!inCs || !rdram || h < 0x100000u || h >= 0x02000000u - 0xD0u)
+                        return;
+                    size_t slot = 4u;
+                    for (size_t i = 0u; i < 4u; ++i)
+                    {
+                        if (s_csAudioTrace.execHandle[i] == h) { slot = i; break; }
+                        if (s_csAudioTrace.execHandle[i] == 0u && slot == 4u) slot = i;
+                    }
+                    if (slot >= 4u) return;
+                    s_csAudioTrace.execHandle[slot] = h;
+                    const uint32_t n = ++s_csAudioTrace.execCalls[slot];
+
+                    uint32_t dec = 0u, stm = 0u, rna = 0u, sj = 0u;
+                    std::memcpy(&dec, rdram + h + 0x04u, 4u);
+                    std::memcpy(&stm, rdram + h + 0x08u, 4u);
+                    std::memcpy(&rna, rdram + h + 0x0Cu, 4u);
+                    std::memcpy(&sj, rdram + h + 0x10u, 4u);
+                    const bool decOk = (dec >= 0x100000u && dec < 0x02000000u - 0x20u);
+                    const bool stmOk = (stm >= 0x100000u && stm < 0x02000000u - 0x20u);
+                    const bool rnaOk = (rna >= 0x100000u && rna < 0x02000000u - 0x60u);
+                    const bool sjOk = (sj >= 0x100000u && sj < 0x02000000u - 0x20u);
+
+                    const uint8_t b0 = rdram[h + 0x00u], b1 = rdram[h + 0x01u];
+                    const uint8_t b2 = rdram[h + 0x02u], b3 = rdram[h + 0x03u];
+                    const uint8_t pa = rdram[h + 0x72u], pend = rdram[h + 0xACu];
+                    const uint8_t decSt = decOk ? rdram[dec + 0x01u] : 0xFFu;
+                    const uint8_t rnaPl = rnaOk ? rdram[rna + 0x58u] : 0xFFu;
+                    const uint8_t rnaSp = rnaOk ? rdram[rna + 0x5Bu] : 0xFFu;
+
+                    const uint64_t sig = uint64_t(b0) | (uint64_t(b1) << 8) | (uint64_t(b2) << 16) |
+                                         (uint64_t(b3) << 24) | (uint64_t(pa) << 32) | (uint64_t(pend) << 40) |
+                                         (uint64_t(decSt) << 48) | (uint64_t(rnaPl & 0xFu) << 56) |
+                                         (uint64_t(rnaSp & 0xFu) << 60);
+                    const bool changed = (sig != s_csAudioTrace.execLastSig[slot]);
+                    const bool snap = (n == 30u || n == 60u || n == 120u);
+                    if ((changed && s_csAudioTrace.adxtExecChangeCount < 32u) || snap)
+                    {
+                        if (changed && !snap) ++s_csAudioTrace.adxtExecChangeCount;
+                        s_csAudioTrace.execLastSig[slot] = sig;
+                        int32_t g708 = 0, g710 = 0, h48 = 0, h8c = 0, h90 = 0;
+                        uint32_t s0 = 0u, s1 = 0u, j0 = 0u, j1 = 0u;
+                        std::memcpy(&g708, rdram + 0x3E0708u, 4u);
+                        std::memcpy(&g710, rdram + 0x3E0710u, 4u);
+                        std::memcpy(&h48, rdram + h + 0x48u, 4u);
+                        std::memcpy(&h8c, rdram + h + 0x8Cu, 4u);
+                        std::memcpy(&h90, rdram + h + 0x90u, 4u);
+                        if (stmOk) { std::memcpy(&s0, rdram + stm, 4u); std::memcpy(&s1, rdram + stm + 4u, 4u); }
+                        if (sjOk) { std::memcpy(&j0, rdram + sj, 4u); std::memcpy(&j1, rdram + sj + 4u, 4u); }
+                        char nbuf[320];
+                        std::snprintf(nbuf, sizeof(nbuf),
+                                      "[adx-cs] %s#%u h=0x%08x hdr=%02x.%02x.%02x.%02x pa=%u p=%u decSt=%u rna=%u/%u g=%d/%d h48=%d h8c=%d h90=%d stm=%x/%x sj=%x/%x",
+                                      snap ? "snap" : "exec", n, h, b0, b1, b2, b3, pa, pend, decSt,
+                                      rnaPl, rnaSp, g708, g710, h48, h8c, h90, s0, s1, j0, j1);
+                        godhand_deep_prof_log_note(nbuf);
+                    }
+                },
+                ReplacementStatus::Native,
+                "Cutscene ADXT state transition diagnostic");
+        }
+
+        constexpr uint32_t kBgmDataUpdateLoad = 0x002CF760u;
+        if (runtime.hasFunction(kBgmDataUpdateLoad))
+        {
+            static GuestFunction s_origBgmUpdateLoad = runtime.lookupFunction(kBgmDataUpdateLoad);
+            FunctionHooks::instance().replace(
+                kBgmDataUpdateLoad,
+                "cBgmData_UpdateLoad_trace",
+                [](uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt) {
+                    const bool inCs = godhand_deep_prof_is_in_cutscene() != 0;
+                    s_csAudioTrace.syncCutscene(inCs);
+                    const uint32_t d = GPR_U32(ctx, 4);
+                    uint32_t beforeBits = 0u;
+                    const bool valid = inCs && rdram && d >= 0x100000u && d < 0x02000000u - 0x44u;
+                    if (valid)
+                        std::memcpy(&beforeBits, rdram + d + 0x00u, sizeof(beforeBits));
+                    if (s_origBgmUpdateLoad)
+                        s_origBgmUpdateLoad(rdram, ctx, rt);
+                    if (valid && s_csAudioTrace.bgmLoadChangeCount < 32u)
+                    {
+                        uint32_t afterBits = 0u;
+                        std::memcpy(&afterBits, rdram + d + 0x00u, sizeof(afterBits));
+                        const uint32_t slot = (d >> 6) & 1u;
+                        if (afterBits != beforeBits || afterBits != s_csAudioTrace.lastLoadBits[slot])
+                        {
+                            s_csAudioTrace.lastLoadBits[slot] = afterBits;
+                            ++s_csAudioTrace.bgmLoadChangeCount;
+                            int32_t f18 = 0, f1c = 0, f20 = 0;
+                            std::memcpy(&f18, rdram + d + 0x18u, sizeof(f18));
+                            std::memcpy(&f1c, rdram + d + 0x1Cu, sizeof(f1c));
+                            std::memcpy(&f20, rdram + d + 0x20u, sizeof(f20));
+                            char nbuf[192];
+                            std::snprintf(nbuf, sizeof(nbuf),
+                                          "[adx-cs] bgmLoad d=0x%08x bits=0x%x->0x%x f18=%d f1c=%d f20=%d",
+                                          d, beforeBits, afterBits, f18, f1c, f20);
+                            godhand_deep_prof_log_note(nbuf);
+                        }
+                    }
+                },
+                ReplacementStatus::Native,
+                "Cutscene BGM load state change diagnostic");
         }
 
         constexpr uint32_t kGetCostumeNo = 0x001FC0A8u;

@@ -5,9 +5,11 @@ import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -57,13 +59,13 @@ class SettingsDialog(
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
-        window?.setBackgroundDrawable(ColorDrawable(0xFF09090B.toInt()))
+        window?.setBackgroundDrawable(ColorDrawable(UiTokens.BG))
         window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
-        // Root Edge-to-Edge Fullscreen Console Split-View Layout
+        // Root Edge-to-Edge Fullscreen Split-View Layout
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(0xFF09090B.toInt())
+            setBackgroundColor(UiTokens.BG)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -71,43 +73,34 @@ class SettingsDialog(
         }
 
         // ==========================================
-        // LEFT SIDEBAR (Minimalist Console Navigation)
+        // LEFT SIDEBAR (God Hand Leather Navigation Rail)
         // ==========================================
         val sidebar = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF0D0E13.toInt())
-            setPadding(12.dpToPx(), 16.dpToPx(), 12.dpToPx(), 14.dpToPx())
+            setBackgroundColor(UiTokens.SIDEBAR)
+            setPadding(14.dpToPx(), 18.dpToPx(), 14.dpToPx(), 16.dpToPx())
         }
 
         // 1. Sidebar Brand Header
         val brandLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(6.dpToPx(), 2.dpToPx(), 6.dpToPx(), 14.dpToPx())
+            setPadding(8.dpToPx(), 2.dpToPx(), 8.dpToPx(), 16.dpToPx())
         }
         val appTitle = TextView(context).apply {
-            text = if (isMidGame) "PAUSE" else "GOD HAND"
-            textSize = 15f
-            setTextColor(0xFFF8FAFC.toInt())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.14f
+            text = if (isMidGame) "PAUSED" else "SETTINGS"
+            textSize = 18f
+            setTextColor(UiTokens.INK)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = 0.04f
         }
         val portCredit = TextView(context).apply {
-            text = "v2.3 • OWAISSSEEEE"
-            textSize = 8.5f
-            setTextColor(0xFFD4AF37.toInt())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.12f
-        }
-        val appSub = TextView(context).apply {
-            text = "SYSTEM SETTINGS"
-            textSize = 8.5f
-            setTextColor(0xFF64748B.toInt())
-            letterSpacing = 0.14f
-            typeface = android.graphics.Typeface.MONOSPACE
+            text = "God Hand · Made by owaissseeee"
+            textSize = 10.5f
+            setTextColor(UiTokens.INK_SUBTLE)
+            setPadding(0, 2.dpToPx(), 0, 0)
         }
         brandLayout.addView(appTitle)
         brandLayout.addView(portCredit)
-        brandLayout.addView(appSub)
         sidebar.addView(brandLayout)
 
         // 2. Vertical Navigation Tabs
@@ -126,20 +119,23 @@ class SettingsDialog(
         for (i in tabsList.indices) {
             val btnTab = Button(context).apply {
                 text = tabsList[i]
-                textSize = 11f
+                textSize = 12.5f
+                isAllCaps = true
+                stateListAnimator = null
                 textAlignment = View.TEXT_ALIGNMENT_VIEW_START
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                setPadding(12.dpToPx(), 0, 8.dpToPx(), 0)
-                letterSpacing = 0.10f
+                setPadding(12.dpToPx(), 0, 10.dpToPx(), 0)
+                letterSpacing = 0.04f
+                UiTokens.attachPressScale(this, 0.98f)
                 setOnClickListener { selectTab(i) }
             }
             tabButtons.add(btnTab)
             tabsContainer.addView(btnTab, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 36.dpToPx()
+                LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
             ).apply { setMargins(0, 0, 0, 4.dpToPx()) })
         }
         val tabsScrollView = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(tabsContainer, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -149,13 +145,54 @@ class SettingsDialog(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
+        val btnCredits = Button(context).apply {
+            text = "CREDITS"
+            textSize = 12.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.INK_MUTED)
+            isAllCaps = true
+            letterSpacing = 0.04f
+            setOnClickListener {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/owaissseeee/godhand-android-port")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "github.com/owaissseeee/godhand-android-port", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        sidebar.addView(btnCredits, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
+        ).apply { setMargins(0, 8.dpToPx(), 0, 0) })
+
+        if (isMidGame) {
+            val btnResume = Button(context).apply {
+                text = "RESUME"
+                textSize = 13f
+                stateListAnimator = null
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                UiTokens.styleSecondaryButton(this, context)
+                isAllCaps = true
+                letterSpacing = 0.04f
+                setOnClickListener {
+                    dismiss()
+                    onSettingsChanged?.invoke()
+                }
+            }
+            sidebar.addView(btnResume, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 40.dpToPx()
+            ).apply { setMargins(0, 6.dpToPx(), 0, 0) })
+        }
+
         root.addView(sidebar, LinearLayout.LayoutParams(
-            188.dpToPx(), LinearLayout.LayoutParams.MATCH_PARENT
+            192.dpToPx(), LinearLayout.LayoutParams.MATCH_PARENT
         ))
 
         // Hairline vertical divider separating sidebar & content
         val sideDivider = View(context).apply {
-            setBackgroundColor(0xFF1F222D.toInt())
+            setBackgroundColor(UiTokens.DIVIDER)
         }
         root.addView(sideDivider, LinearLayout.LayoutParams(
             1.dpToPx(), LinearLayout.LayoutParams.MATCH_PARENT
@@ -166,8 +203,8 @@ class SettingsDialog(
         // ==========================================
         val rightPane = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF09090B.toInt())
-            setPadding(22.dpToPx(), 16.dpToPx(), 22.dpToPx(), 14.dpToPx())
+            setBackgroundColor(UiTokens.BG)
+            setPadding(24.dpToPx(), 18.dpToPx(), 24.dpToPx(), 14.dpToPx())
         }
 
         // Right Pane Header
@@ -186,32 +223,29 @@ class SettingsDialog(
         }
         tabTitleTv = TextView(context).apply {
             text = "GRAPHICS"
-            textSize = 14f
-            setTextColor(0xFFF8FAFC.toInt())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
+            textSize = 18f
+            setTextColor(UiTokens.INK)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = 0.04f
         }
         tabSubtitleTv = TextView(context).apply {
-            text = "Configure resolution, renderer, and frameskip engine"
-            textSize = 10.5f
-            setTextColor(0xFF94A3B8.toInt())
+            text = "Renderer, resolution, frame rate, and image tuning"
+            textSize = 12f
+            setTextColor(UiTokens.INK_MUTED)
+            setPadding(0, 2.dpToPx(), 0, 0)
         }
         titleContainer.addView(tabTitleTv)
         titleContainer.addView(tabSubtitleTv)
 
-        val btnCloseCross = TextView(context).apply {
-            text = "✕"
-            textSize = 15f
-            setTextColor(0xFFE2E8F0.toInt())
-            gravity = Gravity.CENTER
-            val bg = GradientDrawable().apply {
-                setColor(0xFF15161D.toInt())
-                setStroke(1.dpToPx(), 0xFF2A2D39.toInt())
-                cornerRadius = 16f.dpToPx()
-            }
-            background = bg
+        val btnCloseCross = ImageButton(context).apply {
+            setImageResource(R.drawable.ic_close_clean)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = "Close"
+            background = UiTokens.rippleButtonBg(context, UiTokens.SURFACE, 0x26F2E6CE, stroke = UiTokens.STROKE, radiusDp = 20f)
+            setPadding(9.dpToPx(), 9.dpToPx(), 9.dpToPx(), 9.dpToPx())
             isClickable = true
             isFocusable = true
+            UiTokens.attachPressScale(this, 0.94f)
             setOnClickListener {
                 dismiss()
                 onSettingsChanged?.invoke()
@@ -219,8 +253,8 @@ class SettingsDialog(
         }
 
         titleRow.addView(titleContainer, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        titleRow.addView(btnCloseCross, LinearLayout.LayoutParams(32.dpToPx(), 32.dpToPx()).apply {
-            setMargins(8.dpToPx(), 0, 0, 0)
+        titleRow.addView(btnCloseCross, LinearLayout.LayoutParams(38.dpToPx(), 38.dpToPx()).apply {
+            setMargins(10.dpToPx(), 0, 0, 0)
         })
 
         headerLayout.addView(titleRow, LinearLayout.LayoutParams(
@@ -228,11 +262,11 @@ class SettingsDialog(
         ))
 
         val divider = View(context).apply {
-            setBackgroundColor(0xFF1F222D.toInt())
+            setBackgroundColor(UiTokens.DIVIDER)
         }
         headerLayout.addView(divider, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 1.dpToPx()
-        ).apply { setMargins(0, 10.dpToPx(), 0, 0) })
+        ).apply { setMargins(0, 12.dpToPx(), 0, 0) })
 
         rightPane.addView(headerLayout)
 
@@ -242,7 +276,7 @@ class SettingsDialog(
         }
         contentContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 4.dpToPx(), 4.dpToPx(), 12.dpToPx())
+            setPadding(0, 4.dpToPx(), 4.dpToPx(), 16.dpToPx())
         }
         scrollContent.addView(contentContainer)
         rightPane.addView(scrollContent, LinearLayout.LayoutParams(
@@ -255,6 +289,7 @@ class SettingsDialog(
 
         setContentView(root)
         selectTab(0)
+        UiTokens.animateDialogOpen(root)
     }
 
     @Suppress("DEPRECATION")
@@ -315,41 +350,41 @@ class SettingsDialog(
             )
         }
         val title = TextView(context).apply {
-            text = "⚠️ CHEAT SYSTEM WARNING"
-            textSize = 17f
-            setTextColor(0xFFEF4444.toInt())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            text = "Enable cheats?"
+            textSize = 18f
+            setTextColor(UiTokens.DANGER)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
         }
         val msg = TextView(context).apply {
-            text = "You will ruin the original God Hand experience!\n\nEnabling memory modifiers alters core combat mechanics and balance. Do you really want to use cheats?"
+            text = "Memory modifiers change combat balance and game progression. Continue to the cheats menu?"
             textSize = 13.5f
-            setTextColor(0xFFE2E8F0.toInt())
-            setPadding(0, 10.dpToPx(), 0, 20.dpToPx())
+            setTextColor(UiTokens.INK_MUTED)
+            setPadding(0, 8.dpToPx(), 0, 20.dpToPx())
         }
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
         val btnCancel = Button(context).apply {
-            text = "NO, GO BACK"
-            textSize = 13f
-            setTextColor(0xFFCBD5E1.toInt())
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
+            text = "Go back"
+            textSize = 13.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context)
             setOnClickListener {
                 warnDialog.dismiss()
             }
         }
         val btnProceed = Button(context).apply {
-            text = "YES, USE CHEATS"
-            textSize = 13f
-            setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
+            text = "Show cheats"
+            textSize = 13.5f
+            stateListAnimator = null
+            UiTokens.stylePrimaryButton(this, context)
             setOnClickListener {
                 settings.hasSeenCheatsWarning = true
                 warnDialog.dismiss()
                 onConfirmed()
             }
         }
-        val btnH = 46.dpToPx()
+        val btnH = 44.dpToPx()
         row.addView(btnCancel, LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(0, 0, 8.dpToPx(), 0) })
         row.addView(btnProceed, LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(8.dpToPx(), 0, 0, 0) })
 
@@ -358,6 +393,7 @@ class SettingsDialog(
         root.addView(row)
         warnDialog.setContentView(root)
         warnDialog.show()
+        UiTokens.animateDialogOpen(root)
     }
 
     private fun selectTab(idx: Int) {
@@ -371,53 +407,49 @@ class SettingsDialog(
         for (i in tabButtons.indices) {
             val b = tabButtons[i]
             if (i == activeTab) {
-                val activeBg = GradientDrawable().apply {
-                    setColor(0xFF1A1214.toInt())
-                    setStroke(1.dpToPx(), 0xFFD4AF37.toInt())
-                    cornerRadius = 6f.dpToPx()
-                }
-                b.background = activeBg
-                b.setTextColor(0xFFD4AF37.toInt())
-                b.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                b.background = UiTokens.rippleButtonBg(context, UiTokens.BRASS_SOFT, 0x26D89B34, radiusDp = 4f)
+                b.setTextColor(UiTokens.BRASS)
+                b.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             } else {
-                b.setBackgroundColor(Color.TRANSPARENT)
-                b.setTextColor(0xFF94A3B8.toInt())
-                b.typeface = android.graphics.Typeface.DEFAULT
+                b.background = UiTokens.rippleButtonBg(context, Color.TRANSPARENT, 0x1AF2E6CE, radiusDp = 4f)
+                b.setTextColor(UiTokens.INK_MUTED)
+                b.typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
             }
         }
 
         when (activeTab) {
             0 -> {
                 tabTitleTv.text = "GRAPHICS"
-                tabSubtitleTv.text = "Renderer, internal resolution, aspect ratio, framerate & Ultra Potato mode"
+                tabSubtitleTv.text = "Renderer, internal resolution, aspect ratio, frame rate, and image tuning"
             }
             1 -> {
                 tabTitleTv.text = "CONTROLS"
-                tabSubtitleTv.text = "Gamepad routing, stick behaviors, dodge modes, HUD & button mapping"
+                tabSubtitleTv.text = "Gamepad routing, sticks, haptics, and on-screen button layout"
             }
             2 -> {
                 tabTitleTv.text = "SOUND"
-                tabSubtitleTv.text = "AAudio scheduling, hardware buffer sizing & real-time master volume"
+                tabSubtitleTv.text = "Channel volumes, audio latency, and output scheduling"
             }
             3 -> {
                 tabTitleTv.text = "SAVES"
-                tabSubtitleTv.text = "Export raw Mcd001.ps2 / ZIP snapshots, import saves & instant restore"
+                tabSubtitleTv.text = "Quick save states, memory card backups, export, and import"
             }
             4 -> {
-                tabTitleTv.text = "CHEATS & PATCHES"
-                tabSubtitleTv.text = "Memory cheats & Gledson999 USA Uncensor Patch (Live toggleable)"
+                tabTitleTv.text = "CHEATS"
+                tabSubtitleTv.text = "Live memory modifiers and USA uncensor patch"
             }
             5 -> {
                 tabTitleTv.text = "LOGS"
-                tabSubtitleTv.text = "Real-time engine diagnostics, performance telemetry & spike logs"
+                tabSubtitleTv.text = "Engine diagnostics, frame-drop records, and GS dumps"
             }
             6 -> {
                 tabTitleTv.text = "DEVELOPER"
-                tabSubtitleTv.text = "Real-time async VIF / VU1 queue caps & backpressure tuning"
+                tabSubtitleTv.text = "Deep profiler export and async VIF queue tuning"
             }
         }
 
         buildTabContent()
+        UiTokens.animateTabContentIn(contentContainer)
     }
 
     private fun buildTabContent() {
@@ -604,10 +636,10 @@ class SettingsDialog(
 
         if (settings.fxaaEnabled && settings.casModeIdx != 0 && settings.resolutionIdx >= 2) {
             val warnTv = TextView(context).apply {
-                text = "⚠ FXAA + CAS are both active at ≥2x resolution (2 extra fullscreen passes/frame). Disable one if the phone heats up."
-                textSize = 10.5f
-                setTextColor(0xFFFBBF24.toInt())
-                setPadding(12.dpToPx(), 6.dpToPx(), 12.dpToPx(), 6.dpToPx())
+                text = "FXAA and CAS are both active at 2x or higher (2 extra fullscreen passes per frame). Disable one if the phone heats up."
+                textSize = 11f
+                setTextColor(UiTokens.WARN)
+                setPadding(12.dpToPx(), 4.dpToPx(), 12.dpToPx(), 8.dpToPx())
             }
             contentContainer.addView(warnTv)
         }
@@ -680,20 +712,20 @@ class SettingsDialog(
         if (settings.customTexturesEnabled) {
             val pathCard = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundResource(R.drawable.card_god_hand)
-                setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
+                background = UiTokens.cardDrawable(context)
+                setPadding(14.dpToPx(), 10.dpToPx(), 14.dpToPx(), 10.dpToPx())
             }
             val tvPathHeader = TextView(context).apply {
-                text = "TEXTURE PACK DIRECTORY"
-                textSize = 11f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(0xFFF59E0B.toInt())
+                text = "Texture pack directory"
+                textSize = 11.5f
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                setTextColor(UiTokens.BRASS)
             }
             val tvPath = TextView(context).apply {
                 text = settings.customTexturePath
-                textSize = 10.5f
-                setTextColor(0xFFCBD5E1.toInt())
-                setPadding(0, 3.dpToPx(), 0, 8.dpToPx())
+                textSize = 11f
+                setTextColor(UiTokens.INK_MUTED)
+                setPadding(0, 3.dpToPx(), 0, 10.dpToPx())
                 setOnClickListener {
                     showEditCustomTexturePathDialog()
                 }
@@ -705,11 +737,10 @@ class SettingsDialog(
                 orientation = LinearLayout.HORIZONTAL
             }
             val btnPick = Button(context).apply {
-                text = "📁 BROWSE"
-                textSize = 11f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setBackgroundResource(R.drawable.btn_god_hand_primary)
-                setTextColor(0xFFFFFFFF.toInt())
+                text = "Browse"
+                textSize = 12f
+                stateListAnimator = null
+                UiTokens.stylePrimaryButton(this, context)
                 setOnClickListener {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
                         android.widget.Toast.makeText(context, "Please grant All Files Access so textures can be loaded", android.widget.Toast.LENGTH_LONG).show()
@@ -728,46 +759,44 @@ class SettingsDialog(
                 }
             }
             val btnEdit = Button(context).apply {
-                text = "✏️ EDIT PATH"
-                textSize = 11f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setBackgroundResource(R.drawable.btn_god_hand_secondary)
-                setTextColor(0xFF38BDF8.toInt())
+                text = "Edit path"
+                textSize = 12f
+                stateListAnimator = null
+                UiTokens.styleSecondaryButton(this, context)
                 setOnClickListener {
                     showEditCustomTexturePathDialog()
                 }
             }
             val btnReset = Button(context).apply {
-                text = "RESET"
-                textSize = 11f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setBackgroundResource(R.drawable.btn_god_hand_secondary)
-                setTextColor(0xFFFDE047.toInt())
+                text = "Reset"
+                textSize = 12f
+                stateListAnimator = null
+                UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.INK_MUTED)
                 setOnClickListener {
                     settings.customTexturePath = "/storage/emulated/0/Download/GodHand_Textures/SLUS-21503"
                     NativeBridge.setCustomTextureDirectory(settings.customTexturePath)
                     buildTabContent()
                 }
             }
-            btnRow.addView(btnPick, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.1f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
-            btnRow.addView(btnEdit, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.2f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
+            btnRow.addView(btnPick, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.1f).apply { setMargins(0, 0, 5.dpToPx(), 0) })
+            btnRow.addView(btnEdit, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.1f).apply { setMargins(5.dpToPx(), 0, 5.dpToPx(), 0) })
             btnRow.addView(btnReset, LinearLayout.LayoutParams(0, 38.dpToPx(), 0.9f))
             pathCard.addView(btnRow)
 
             contentContainer.addView(pathCard, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 6.dpToPx()) })
+            ).apply { setMargins(0, 0, 0, 7.dpToPx()) })
         }
     }
 
     private fun showEditCustomTexturePathDialog() {
         val input = android.widget.EditText(context).apply {
             setText(settings.customTexturePath)
-            setTextColor(0xFFFFFFFF.toInt())
-            setHintTextColor(0xFF94A3B8.toInt())
+            setTextColor(UiTokens.INK)
+            setHintTextColor(UiTokens.INK_SUBTLE)
             hint = "/storage/emulated/0/.../SLUS-21503"
-            textSize = 12f
-            setBackgroundResource(R.drawable.card_god_hand)
+            textSize = 12.5f
+            background = UiTokens.cardDrawable(context)
             setPadding(12.dpToPx(), 10.dpToPx(), 12.dpToPx(), 10.dpToPx())
             setSingleLine(true)
         }
@@ -778,7 +807,7 @@ class SettingsDialog(
         }
 
         android.app.AlertDialog.Builder(context)
-            .setTitle("✏️ EDIT HD TEXTURE PATH")
+            .setTitle("Edit HD texture path")
             .setMessage("Enter the absolute folder path containing your replacement textures:")
             .setView(container)
             .setPositiveButton("SAVE") { _, _ ->
@@ -936,18 +965,18 @@ class SettingsDialog(
 
         if (isMidGame && onEditControlsRequested != null) {
             val btnEdit = Button(context).apply {
-                text = "✏ REPOSITION ON-SCREEN BUTTONS"
-                textSize = 12f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setTextColor(0xFFFDE047.toInt())
-                setBackgroundResource(R.drawable.btn_god_hand_primary)
+                text = "Reposition on-screen buttons"
+                textSize = 13f
+                stateListAnimator = null
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                UiTokens.stylePrimaryButton(this, context)
                 setOnClickListener {
-                    dismiss()
                     onEditControlsRequested.invoke()
+                    dismiss()
                 }
             }
             contentContainer.addView(btnEdit, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 42.dpToPx()
+                LinearLayout.LayoutParams.MATCH_PARENT, 44.dpToPx()
             ).apply { setMargins(0, 12.dpToPx(), 0, 0) })
         }
     }
@@ -1065,24 +1094,29 @@ class SettingsDialog(
 
         for (slot in 1..5) {
             val btnSlot = Button(context).apply {
-                text = "SLOT $slot"
-                textSize = 11f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                text = "Slot $slot"
+                textSize = 12f
+                isAllCaps = false
+                stateListAnimator = null
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
                 val isSelected = (slot == activeSlot)
-                val bg = GradientDrawable().apply {
-                    setColor(if (isSelected) 0xFF4D331E.toInt() else 0xFF2A1C12.toInt())
-                    setStroke(if (isSelected) 2.dpToPx() else 1.dpToPx(), if (isSelected) 0xFFF59E0B.toInt() else 0xFF472F1D.toInt())
-                    cornerRadius = 6f.dpToPx()
-                }
-                background = bg
-                setTextColor(if (isSelected) 0xFFF59E0B.toInt() else 0xFFA89682.toInt())
+                background = UiTokens.rippleButtonBg(
+                    context,
+                    if (isSelected) UiTokens.BRASS_SOFT else UiTokens.SURFACE,
+                    0x26D89B34,
+                    stroke = if (isSelected) UiTokens.BRASS else UiTokens.DIVIDER,
+                    strokeWidthDp = 1,
+                    radiusDp = 4f
+                )
+                setTextColor(if (isSelected) UiTokens.BRASS else UiTokens.INK_MUTED)
+                UiTokens.attachPressScale(this, 0.96f)
                 setOnClickListener {
                     settings.activeSaveStateSlot = slot
                     buildTabContent()
                 }
             }
-            slotButtonsRow.addView(btnSlot, LinearLayout.LayoutParams(0, 36.dpToPx(), 1f).apply {
-                setMargins(if (slot > 1) 4.dpToPx() else 0, 0, 0, 0)
+            slotButtonsRow.addView(btnSlot, LinearLayout.LayoutParams(0, 38.dpToPx(), 1f).apply {
+                setMargins(if (slot > 1) 5.dpToPx() else 0, 0, 0, 0)
             })
         }
         contentContainer.addView(slotButtonsRow)
@@ -1091,14 +1125,14 @@ class SettingsDialog(
         val slotInfoRaw = NativeBridge.getStateInfo(activeSlot, stateDir)
         val stateCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.card_god_hand)
-            setPadding(14.dpToPx(), 10.dpToPx(), 14.dpToPx(), 10.dpToPx())
+            background = UiTokens.cardDrawable(context)
+            setPadding(14.dpToPx(), 12.dpToPx(), 14.dpToPx(), 12.dpToPx())
         }
         val tvStateTitle = TextView(context).apply {
-            text = if (!slotInfoRaw.isNullOrEmpty()) "✔ SLOT $activeSlot: ACTIVE SAVE STATE" else "⚪ SLOT $activeSlot: EMPTY"
-            textSize = 12.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(if (!slotInfoRaw.isNullOrEmpty()) 0xFF4ADE80.toInt() else 0xFFA89682.toInt())
+            text = if (!slotInfoRaw.isNullOrEmpty()) "Slot $activeSlot saved" else "Slot $activeSlot empty"
+            textSize = 13f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setTextColor(if (!slotInfoRaw.isNullOrEmpty()) UiTokens.OK else UiTokens.INK_MUTED)
         }
         val tvStateDetails = TextView(context).apply {
             if (!slotInfoRaw.isNullOrEmpty()) {
@@ -1107,12 +1141,12 @@ class SettingsDialog(
                 val stage = parts.getOrNull(1) ?: "Stage 1-1"
                 val hp = parts.getOrNull(2) ?: "100"
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
-                text = "Location: $stage • Gene HP: $hp%\nTimestamp: $dateStr\nStorage: state_slot_$activeSlot.state (~36 MB)"
+                text = "$stage  ·  HP $hp%  ·  $dateStr\nstate_slot_$activeSlot.state (~36 MB)"
             } else {
-                text = "No save state stored in Slot $activeSlot.\nUse 'SAVE TO SLOT $activeSlot' or press Select + L1 in-game."
+                text = "No quick save in Slot $activeSlot yet. Save below or press Select + L1 in-game."
             }
-            textSize = 11f
-            setTextColor(0xFFCBD5E1.toInt())
+            textSize = 11.5f
+            setTextColor(UiTokens.INK_MUTED)
             setPadding(0, 4.dpToPx(), 0, 0)
         }
         stateCard.addView(tvStateTitle)
@@ -1125,28 +1159,28 @@ class SettingsDialog(
             setPadding(0, 8.dpToPx(), 0, 10.dpToPx())
         }
         val btnSaveState = Button(context).apply {
-            text = "⚡ SAVE TO SLOT $activeSlot"
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Save to slot $activeSlot"
+            textSize = 12.5f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.stylePrimaryButton(this, context)
             setOnClickListener {
-                tvStateTitle.text = "⏳ SAVING SLOT $activeSlot..."
-                tvStateDetails.text = "Capturing RDRAM, VRAM & EE hardware state..."
+                tvStateTitle.text = "Saving slot $activeSlot..."
+                tvStateDetails.text = "Capturing RDRAM, VRAM, and EE hardware state..."
                 onSaveStateRequested?.invoke(activeSlot)
                 postDelayed({
                     if (activeTab == 3) {
                         buildTabContent()
                     }
-                }, 200)
+                }, 250)
             }
         }
         val btnLoadState = Button(context).apply {
-            text = "⚡ LOAD SLOT $activeSlot"
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFFDE047.toInt())
+            text = "Load slot $activeSlot"
+            textSize = 12.5f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
             isEnabled = !slotInfoRaw.isNullOrEmpty()
             alpha = if (isEnabled) 1.0f else 0.45f
             setOnClickListener {
@@ -1233,29 +1267,29 @@ class SettingsDialog(
         }
 
         val tvStatus = TextView(context).apply {
-            text = if (saveInfo != null) "✔ ACTIVE SAVE DETECTED" else "⚠ NO SAVE DATA FOUND YET"
+            text = if (saveInfo != null) "Active save detected" else "No save data found yet"
             textSize = 13f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(if (saveInfo != null) 0xFF4ADE80.toInt() else 0xFFF59E0B.toInt())
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            setTextColor(if (saveInfo != null) UiTokens.OK else UiTokens.BRASS)
         }
         val tvDetails = TextView(context).apply {
             text = if (saveInfo != null) {
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(saveInfo.lastModified))
                 val sizeKb = (saveInfo.totalBytes / 1024.0).toInt()
-                val typeLabel = if (saveInfo.isRawMemoryCard) "Raw 8MB Memory Card (.ps2)" else "God Hand Folder Save"
-                "Save: ${saveInfo.folderName} ($typeLabel)\nSize: $sizeKb KB (${saveInfo.fileCount} file(s)) • Modified: $dateStr"
+                val typeLabel = if (saveInfo.isRawMemoryCard) "Raw 8MB memory card (.ps2)" else "Folder save"
+                "${saveInfo.folderName} ($typeLabel)\n$sizeKb KB  ·  ${saveInfo.fileCount} file(s)  ·  Modified $dateStr"
             } else {
-                "No God Hand save detected (Mcd001.ps2).\nSave at any in-game save prompt (Memory Card Slot 1)."
+                "No God Hand save detected (Mcd001.ps2). Save at any in-game save point."
             }
-            textSize = 11f
-            setTextColor(0xFFCBD5E1.toInt())
+            textSize = 11.5f
+            setTextColor(UiTokens.INK_MUTED)
             setPadding(0, 4.dpToPx(), 0, 0)
         }
         statusCard.addView(tvStatus)
         statusCard.addView(tvDetails)
         contentContainer.addView(statusCard)
 
-        addSectionHeader("SAVE ACTIONS (EXPORT & IMPORT)")
+        addSectionHeader("Save actions")
 
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1263,16 +1297,16 @@ class SettingsDialog(
         }
 
         val btnExport = Button(context).apply {
-            text = "💾 EXPORT SAVE"
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Export save"
+            textSize = 12.5f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.stylePrimaryButton(this, context)
             setOnClickListener {
                 val (ok, result) = SaveManager.exportSaveToZip(context)
                 if (ok) {
                     val file = File(result)
-                    Toast.makeText(context, "Exported: ${file.name}\nCopied to Downloads/GodHand_Saves!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Exported: ${file.name}\nCopied to Downloads/GodHand_Saves", Toast.LENGTH_LONG).show()
                     SaveManager.shareSaveZip(context, file)
                     buildTabContent()
                 } else {
@@ -1282,11 +1316,11 @@ class SettingsDialog(
         }
 
         val btnImport = Button(context).apply {
-            text = "📂 IMPORT SAVE"
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFFDE047.toInt())
+            text = "Import save"
+            textSize = 12.5f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
             setOnClickListener {
                 if (onImportSaveRequested != null) {
                     onImportSaveRequested.invoke()
@@ -1296,21 +1330,21 @@ class SettingsDialog(
             }
         }
 
-        btnRow.addView(btnExport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
-        btnRow.addView(btnImport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(4.dpToPx(), 0, 0, 0) })
+        btnRow.addView(btnExport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(0, 0, 5.dpToPx(), 0) })
+        btnRow.addView(btnImport, LinearLayout.LayoutParams(0, 42.dpToPx(), 1f).apply { setMargins(5.dpToPx(), 0, 0, 0) })
         contentContainer.addView(btnRow)
 
         val btnClearCurrentSave = Button(context).apply {
-            text = "🗑 CLEAR CURRENT SAVE"
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFF87171.toInt())
+            text = "Clear current save"
+            textSize = 12f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            UiTokens.styleDangerButton(this, context)
             setOnClickListener {
                 android.app.AlertDialog.Builder(context)
-                    .setTitle("Clear Current PS2 Save?")
-                    .setMessage("This will permanently delete the active God Hand save folder and any stray .ps2 files in app storage. Back up first with EXPORT SAVE if needed.")
-                    .setPositiveButton("Clear Save") { _, _ ->
+                    .setTitle("Clear current PS2 save?")
+                    .setMessage("This will permanently delete the active God Hand save folder and any stray .ps2 files in app storage. Back up first with Export save if needed.")
+                    .setPositiveButton("Clear save") { _, _ ->
                         val (_, msg) = SaveManager.clearCurrentSave(context)
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         buildTabContent()
@@ -1321,19 +1355,19 @@ class SettingsDialog(
         }
         contentContainer.addView(
             btnClearCurrentSave,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()).apply {
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 40.dpToPx()).apply {
                 setMargins(0, 0, 0, 10.dpToPx())
             }
         )
 
-        addSectionHeader("LOCAL SAVE SNAPSHOTS (INSTANT RESTORE)")
+        addSectionHeader("Local save snapshots")
         val backups = SaveManager.listLocalBackups(context)
         if (backups.isEmpty()) {
             val emptyTv = TextView(context).apply {
-                text = "No backup archives created yet.\nTap 'EXPORT SAVE' above to create an instant backup snapshot."
-                textSize = 11f
-                setTextColor(0xFF94A3B8.toInt())
-                setPadding(0, 4.dpToPx(), 0, 8.dpToPx())
+                text = "No backup archives yet. Export a save to create a local snapshot."
+                textSize = 11.5f
+                setTextColor(UiTokens.INK_SUBTLE)
+                setPadding(2.dpToPx(), 4.dpToPx(), 0, 8.dpToPx())
             }
             contentContainer.addView(emptyTv)
         } else {
@@ -1341,33 +1375,33 @@ class SettingsDialog(
                 val itemRow = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setBackgroundResource(R.drawable.card_god_hand)
-                    setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
+                    background = UiTokens.cardDrawable(context)
+                    setPadding(14.dpToPx(), 10.dpToPx(), 10.dpToPx(), 10.dpToPx())
                 }
                 val infoCol = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                 }
                 val nameTv = TextView(context).apply {
                     text = bk.name
-                    textSize = 11.5f
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                    setTextColor(0xFFF8FAFC.toInt())
+                    textSize = 12f
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                    setTextColor(UiTokens.INK)
                 }
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(bk.lastModified()))
                 val sizeStr = "${bk.length() / 1024} KB"
                 val subTv = TextView(context).apply {
-                    text = "$dateStr • $sizeStr"
-                    textSize = 10f
-                    setTextColor(0xFF94A3B8.toInt())
+                    text = "$dateStr  ·  $sizeStr"
+                    textSize = 10.5f
+                    setTextColor(UiTokens.INK_MUTED)
                 }
                 infoCol.addView(nameTv)
                 infoCol.addView(subTv)
 
                 val btnRestore = Button(context).apply {
-                    text = "RESTORE"
-                    textSize = 10.5f
-                    setBackgroundResource(R.drawable.btn_god_hand_secondary)
-                    setTextColor(0xFFF59E0B.toInt())
+                    text = "Restore"
+                    textSize = 11f
+                    stateListAnimator = null
+                    UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
                     setOnClickListener {
                         val (ok, msg) = SaveManager.restoreBackup(context, bk)
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -1376,10 +1410,10 @@ class SettingsDialog(
                 }
 
                 val btnShare = Button(context).apply {
-                    text = "SHARE"
-                    textSize = 10.5f
-                    setBackgroundResource(R.drawable.btn_god_hand_secondary)
-                    setTextColor(0xFFCBD5E1.toInt())
+                    text = "Share"
+                    textSize = 11f
+                    stateListAnimator = null
+                    UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.INK_MUTED)
                     setOnClickListener {
                         SaveManager.shareSaveZip(context, bk)
                     }
@@ -1539,7 +1573,7 @@ class SettingsDialog(
         }
 
         // Section 4: Cosmetics, Casino & Unlockables
-        addSectionHeader("🎭 COSMETICS, CASINO & UNLOCKS")
+        addSectionHeader("Cosmetics, casino & unlocks")
 
         addSpinnerRow(
             "Play As (Die & retry or checkpoint / cutscene to apply)",
@@ -1657,39 +1691,39 @@ class SettingsDialog(
         }
 
         val btnRefresh = Button(context).apply {
-            text = "🔄 REFRESH"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFFDE047.toInt())
+            text = "Refresh"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
             setOnClickListener { fetchSessionLogs() }
         }
         val btnCopy = Button(context).apply {
-            text = "📋 COPY"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Copy"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context)
             setOnClickListener {
                 val clip = ClipData.newPlainText("GodHandLogs", logView.text)
                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-                Toast.makeText(context, "Logs copied to clipboard!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Logs copied to clipboard", Toast.LENGTH_SHORT).show()
             }
         }
         val btnClear = Button(context).apply {
-            text = "🗑 CLEAR"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFCBD5E1.toInt())
+            text = "Clear"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.INK_MUTED)
             setOnClickListener {
                 com.owaissseeee.godhand.GodHandCrashHelper.clearAllLogs(context)
                 logView.text = "[SESSION & CRASH LOGS CLEARED]"
-                Toast.makeText(context, "All session & crash logs cleared", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Logs cleared", Toast.LENGTH_SHORT).show()
             }
         }
         val btnSysLogcat = Button(context).apply {
-            text = "📥 OS LOGCAT"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFF38BDF8.toInt())
+            text = "OS logcat"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context)
             setOnClickListener {
                 logView.text = "Reading OS logcat in background..."
                 Thread {
@@ -1715,18 +1749,18 @@ class SettingsDialog(
             }
         }
 
-        controlRow.addView(btnRefresh, LinearLayout.LayoutParams(0, 34.dpToPx(), 1f).apply { setMargins(0, 0, 3.dpToPx(), 0) })
-        controlRow.addView(btnCopy, LinearLayout.LayoutParams(0, 34.dpToPx(), 1f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
-        controlRow.addView(btnClear, LinearLayout.LayoutParams(0, 34.dpToPx(), 1f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
-        controlRow.addView(btnSysLogcat, LinearLayout.LayoutParams(0, 34.dpToPx(), 1f).apply { setMargins(3.dpToPx(), 0, 0, 0) })
+        controlRow.addView(btnRefresh, LinearLayout.LayoutParams(0, 36.dpToPx(), 1f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
+        controlRow.addView(btnCopy, LinearLayout.LayoutParams(0, 36.dpToPx(), 1f).apply { setMargins(4.dpToPx(), 0, 4.dpToPx(), 0) })
+        controlRow.addView(btnClear, LinearLayout.LayoutParams(0, 36.dpToPx(), 1f).apply { setMargins(4.dpToPx(), 0, 4.dpToPx(), 0) })
+        controlRow.addView(btnSysLogcat, LinearLayout.LayoutParams(0, 36.dpToPx(), 1f).apply { setMargins(4.dpToPx(), 0, 0, 0) })
         contentContainer.addView(controlRow)
 
         val btnGsDump = Button(context).apply {
-            text = "📸 1-TAP CAPTURE GS DUMP (.gs)"
-            textSize = 11f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Capture GS dump (.gs)"
+            textSize = 12f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.stylePrimaryButton(this, context)
             setOnClickListener {
                 Toast.makeText(context, "Capturing GS Dump on next frame...", Toast.LENGTH_SHORT).show()
                 Thread {
@@ -1742,7 +1776,7 @@ class SettingsDialog(
                         if (dumpPath.isNotBlank() && !dumpPath.startsWith("ERROR")) {
                             val clip = ClipData.newPlainText("GSDumpPath", dumpPath)
                             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-                            Toast.makeText(context, "📸 GS Dump Captured!\nSaved to: $dumpPath\n(Copied to clipboard)", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "GS dump saved: $dumpPath (path copied)", Toast.LENGTH_LONG).show()
                             logView.text = "[GS DUMP CAPTURED SUCCESS]\nFile: $dumpPath\nTransfer this file to PC and open in PCSX2 Debugger.\n\n" + logView.text
                         } else {
                             Toast.makeText(context, "GS Dump: $dumpPath", Toast.LENGTH_LONG).show()
@@ -1752,15 +1786,15 @@ class SettingsDialog(
             }
         }
         contentContainer.addView(btnGsDump, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
-        ).apply { setMargins(0, 4.dpToPx(), 0, 4.dpToPx()) })
+            LinearLayout.LayoutParams.MATCH_PARENT, 40.dpToPx()
+        ).apply { setMargins(0, 6.dpToPx(), 0, 5.dpToPx()) })
 
         val btnLogsDeepExport = Button(context).apply {
-            text = "📦 1-TAP EXPORT DEEP PROFILE (.zip)"
-            textSize = 11f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
-            setTextColor(0xFFFDE047.toInt())
+            text = "Export deep profile (.zip)"
+            textSize = 12f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
             setOnClickListener {
                 Toast.makeText(context, "Building Deep Profile ZIP...", Toast.LENGTH_SHORT).show()
                 isEnabled = false
@@ -1770,8 +1804,8 @@ class SettingsDialog(
                         isEnabled = true
                         if (res.ok && res.zipFile != null) {
                             lastDeepProfileZip = res.zipFile
-                            logView.text = "[DEEP PROFILE EXPORTED]\n${res.message}\n(Path copied to clipboard — share via DEVELOPER -> SHARE ZIP)\n\n" + logView.text
-                            Toast.makeText(context, "📦 ${res.message}", Toast.LENGTH_LONG).show()
+                            logView.text = "[DEEP PROFILE EXPORTED]\n${res.message}\n(Path copied to clipboard — share via Developer -> Share ZIP)\n\n" + logView.text
+                            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                             com.owaissseeee.godhand.DeepProfilerExporter.shareZip(context, res.zipFile)
                         } else {
                             logView.text = "[DEEP PROFILE EXPORT FAILED]\n${res.message}\n\n" + logView.text
@@ -1782,7 +1816,7 @@ class SettingsDialog(
             }
         }
         contentContainer.addView(btnLogsDeepExport, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 38.dpToPx()
+            LinearLayout.LayoutParams.MATCH_PARENT, 40.dpToPx()
         ).apply { setMargins(0, 2.dpToPx(), 0, 8.dpToPx()) })
 
         val logScroll = ScrollView(context).apply {
@@ -1871,18 +1905,19 @@ class SettingsDialog(
             setPadding(0, 6.dpToPx(), 0, 4.dpToPx())
         }
         val btnExportProf = Button(context).apply {
-            text = "📦 EXPORT PROFILE (.zip)"
-            textSize = 10.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setBackgroundResource(R.drawable.btn_god_hand_primary)
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Export profile (.zip)"
+            textSize = 11.5f
+            stateListAnimator = null
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            UiTokens.stylePrimaryButton(this, context)
         }
         val btnShareProf = Button(context).apply {
-            text = "📤 SHARE ZIP"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFF38BDF8.toInt())
+            text = "Share ZIP"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context)
             isEnabled = (lastDeepProfileZip?.exists() == true)
+            alpha = if (isEnabled) 1f else 0.45f
             setOnClickListener {
                 val zf = lastDeepProfileZip
                 if (zf == null || !com.owaissseeee.godhand.DeepProfilerExporter.shareZip(context, zf)) {
@@ -1892,7 +1927,7 @@ class SettingsDialog(
         }
         btnExportProf.setOnClickListener {
             btnExportProf.isEnabled = false
-            profStatusTv.text = "Exporting REPORT.md, JSON, CSV, missing items, logcat & ZIP..."
+            profStatusTv.text = "Exporting REPORT.md, JSON, CSV, missing items, logcat, and ZIP..."
             Thread {
                 val res = com.owaissseeee.godhand.DeepProfilerExporter.export(context, settings)
                 btnExportProf.post {
@@ -1900,47 +1935,48 @@ class SettingsDialog(
                     if (res.ok && res.zipFile != null) {
                         lastDeepProfileZip = res.zipFile
                         btnShareProf.isEnabled = true
-                        profStatusTv.text = "✅ ${res.message}\n(Path copied to clipboard)"
-                        Toast.makeText(context, "📦 ${res.message}", Toast.LENGTH_LONG).show()
+                        btnShareProf.alpha = 1f
+                        profStatusTv.text = "Exported: ${res.message}\n(Path copied to clipboard)"
+                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                     } else {
-                        profStatusTv.text = "❌ ${res.message}"
+                        profStatusTv.text = "Export failed: ${res.message}"
                         Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()
         }
         val btnProfRefresh = Button(context).apply {
-            text = "🔄 REFRESH"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFFDE047.toInt())
+            text = "Refresh"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
             setOnClickListener { refreshProfSummary() }
         }
         val btnProfReset = Button(context).apply {
-            text = "🗑 RESET"
-            textSize = 10.5f
-            setBackgroundResource(R.drawable.btn_god_hand_secondary)
-            setTextColor(0xFFCBD5E1.toInt())
+            text = "Reset"
+            textSize = 11.5f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.INK_MUTED)
             setOnClickListener {
                 try { NativeBridge.resetDeepProfiler() } catch (_: Throwable) {}
                 refreshProfSummary()
                 Toast.makeText(context, "Deep Profiler session reset", Toast.LENGTH_SHORT).show()
             }
         }
-        profBtnRow.addView(btnExportProf, LinearLayout.LayoutParams(0, 36.dpToPx(), 1.6f).apply { setMargins(0, 0, 3.dpToPx(), 0) })
-        profBtnRow.addView(btnShareProf, LinearLayout.LayoutParams(0, 36.dpToPx(), 1.0f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
-        profBtnRow.addView(btnProfRefresh, LinearLayout.LayoutParams(0, 36.dpToPx(), 0.9f).apply { setMargins(3.dpToPx(), 0, 3.dpToPx(), 0) })
-        profBtnRow.addView(btnProfReset, LinearLayout.LayoutParams(0, 36.dpToPx(), 0.8f).apply { setMargins(3.dpToPx(), 0, 0, 0) })
+        profBtnRow.addView(btnExportProf, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.5f).apply { setMargins(0, 0, 4.dpToPx(), 0) })
+        profBtnRow.addView(btnShareProf, LinearLayout.LayoutParams(0, 38.dpToPx(), 1.0f).apply { setMargins(4.dpToPx(), 0, 4.dpToPx(), 0) })
+        profBtnRow.addView(btnProfRefresh, LinearLayout.LayoutParams(0, 38.dpToPx(), 0.9f).apply { setMargins(4.dpToPx(), 0, 4.dpToPx(), 0) })
+        profBtnRow.addView(btnProfReset, LinearLayout.LayoutParams(0, 38.dpToPx(), 0.8f).apply { setMargins(4.dpToPx(), 0, 0, 0) })
         contentContainer.addView(profBtnRow, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { setMargins(0, 0, 0, 12.dpToPx()) })
 
-        addSectionHeader("ASYNC VIF / VU1 QUEUE LIMITS (REAL-TIME)")
+        addSectionHeader("Async VIF / VU1 queue limits")
 
         val statusTv = TextView(context).apply {
-            textSize = 11f
-            setTextColor(0xFF94A3B8.toInt())
-            setPadding(4.dpToPx(), 2.dpToPx(), 4.dpToPx(), 8.dpToPx())
+            textSize = 11.5f
+            setTextColor(UiTokens.INK_MUTED)
+            setPadding(2.dpToPx(), 2.dpToPx(), 4.dpToPx(), 8.dpToPx())
         }
         fun refreshStatusText() {
             val depth = try { NativeBridge.getAsyncVifQueueDepth() } catch (_: Throwable) { 0 }
@@ -1982,15 +2018,11 @@ class SettingsDialog(
             setPadding(0, 8.dpToPx(), 0, 4.dpToPx())
         }
         val btnReset = Button(context).apply {
-            text = "RESET DEFAULTS (12 / 6 MB)"
-            textSize = 11f
-            setTextColor(0xFFD4AF37.toInt())
-            background = GradientDrawable().apply {
-                setColor(0xFF1E293B.toInt())
-                cornerRadius = 6f.dpToPx()
-                setStroke(1.dpToPx(), 0xFFD4AF37.toInt())
-            }
-            setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
+            text = "Reset defaults (12 / 6 MB)"
+            textSize = 12f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context, textColor = UiTokens.BRASS, stroke = UiTokens.BRASS_STROKE)
+            setPadding(14.dpToPx(), 8.dpToPx(), 14.dpToPx(), 8.dpToPx())
             setOnClickListener {
                 settings.devMaxQueuedJobs = 12
                 settings.devMaxQueuedGifKb = 6144
@@ -1999,15 +2031,11 @@ class SettingsDialog(
             }
         }
         val btnRefresh = Button(context).apply {
-            text = "REFRESH LIVE QUEUE"
-            textSize = 11f
-            setTextColor(0xFFE2E8F0.toInt())
-            background = GradientDrawable().apply {
-                setColor(0xFF1E293B.toInt())
-                cornerRadius = 6f.dpToPx()
-                setStroke(1.dpToPx(), 0xFF475569.toInt())
-            }
-            setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
+            text = "Refresh live queue"
+            textSize = 12f
+            stateListAnimator = null
+            UiTokens.styleSecondaryButton(this, context)
+            setPadding(14.dpToPx(), 8.dpToPx(), 14.dpToPx(), 8.dpToPx())
             setOnClickListener { refreshStatusText() }
         }
         btnRow.addView(btnReset, LinearLayout.LayoutParams(
@@ -2017,16 +2045,6 @@ class SettingsDialog(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
         contentContainer.addView(btnRow)
-
-        addSectionHeader("CUTSCENE VOICE A/B (TEMPORARY)")
-        addSwitchRow(
-            "Disable Native IOP Audio HLE (Relaunch Test)",
-            "Off = native audio HLE on (default). Turn On, fully relaunch the game, and replay the silent cutscene to test if native CRI/snddrv HLE drops voice.",
-            settings.devDisableNativeAudioHle
-        ) { enabled ->
-            settings.devDisableNativeAudioHle = enabled
-            try { NativeBridge.setDisableNativeAudioHle(enabled) } catch (_: Throwable) {}
-        }
     }
 
     // ==========================================
@@ -2034,12 +2052,12 @@ class SettingsDialog(
     // ==========================================
     private fun addSectionHeader(title: String) {
         val tv = TextView(context).apply {
-            text = title
-            textSize = 10.5f
-            setTextColor(0xFFD4AF37.toInt())
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            letterSpacing = 0.12f
-            setPadding(0, 12.dpToPx(), 0, 6.dpToPx())
+            text = title.uppercase(Locale.US)
+            textSize = 11.5f
+            setTextColor(UiTokens.BRASS)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            letterSpacing = 0.06f
+            setPadding(2.dpToPx(), 16.dpToPx(), 0, 7.dpToPx())
         }
         contentContainer.addView(tv)
     }
@@ -2047,22 +2065,41 @@ class SettingsDialog(
     private fun addSpinnerRow(label: String, options: List<String>, currentIdx: Int, enabled: Boolean = true, onSelect: (Int) -> Unit) {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(10.dpToPx(), 6.dpToPx(), 10.dpToPx(), 6.dpToPx())
+            setPadding(14.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.card_god_hand)
+            background = UiTokens.cardDrawable(context)
         }
         val tv = TextView(context).apply {
             text = label
-            setTextColor(if (enabled) 0xFFF1F5F9.toInt() else 0xFF64748B.toInt())
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(if (enabled) UiTokens.INK else UiTokens.INK_SUBTLE)
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         var isInitial = true
         val sp = Spinner(context).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, options)
+            val adapterImpl = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_item, options) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val v = super.getView(position, convertView, parent) as TextView
+                    v.setTextColor(if (enabled) UiTokens.INK else UiTokens.INK_SUBTLE)
+                    v.textSize = 12.5f
+                    v.setPadding(6.dpToPx(), 6.dpToPx(), 6.dpToPx(), 6.dpToPx())
+                    return v
+                }
+
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val v = super.getDropDownView(position, convertView, parent) as TextView
+                    v.setBackgroundColor(UiTokens.SURFACE)
+                    v.setTextColor(UiTokens.INK)
+                    v.textSize = 12.5f
+                    v.setPadding(14.dpToPx(), 12.dpToPx(), 14.dpToPx(), 12.dpToPx())
+                    return v
+                }
+            }
+            adapter = adapterImpl
+            setPopupBackgroundDrawable(ColorDrawable(UiTokens.SURFACE))
             setSelection(currentIdx.coerceIn(0, options.size - 1))
             isEnabled = enabled
-            alpha = if (enabled) 1.0f else 0.45f
+            alpha = if (enabled) 1.0f else 0.5f
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                     if (isInitial) {
@@ -2075,10 +2112,10 @@ class SettingsDialog(
             }
         }
         row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(sp, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
+        row.addView(sp, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f))
         contentContainer.addView(row, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 6.dpToPx()) })
+        ).apply { setMargins(0, 0, 0, 7.dpToPx()) })
     }
 
     private fun addSwitchRow(
@@ -2090,41 +2127,43 @@ class SettingsDialog(
     ) {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
+            setPadding(14.dpToPx(), 10.dpToPx(), 12.dpToPx(), 10.dpToPx())
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.card_god_hand)
+            background = UiTokens.cardDrawable(context)
         }
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
         val tvTitle = TextView(context).apply {
             text = title
-            setTextColor(0xFFF1F5F9.toInt())
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(UiTokens.INK)
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         val tvSub = TextView(context).apply {
             text = subtitle
-            setTextColor(0xFF94A3B8.toInt())
-            textSize = 10f
+            setTextColor(UiTokens.INK_MUTED)
+            textSize = 10.5f
+            setPadding(0, 1.dpToPx(), 8.dpToPx(), 0)
         }
         col.addView(tvTitle)
         col.addView(tvSub)
 
         val sw = Switch(context).apply {
             this.isChecked = isChecked
+            UiTokens.styleSwitch(this)
             setOnCheckedChangeListener { _, checked -> onToggle(checked) }
         }
         row.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(sw, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        
+        UiTokens.attachPressScale(row, 0.99f)
         row.setOnClickListener {
             sw.toggle()
         }
 
         targetContainer.addView(row, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 6.dpToPx()) })
+        ).apply { setMargins(0, 0, 0, 7.dpToPx()) })
     }
 
     private fun addSliderRow(
@@ -2138,22 +2177,24 @@ class SettingsDialog(
     ) {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(12.dpToPx(), 8.dpToPx(), 12.dpToPx(), 8.dpToPx())
-            setBackgroundResource(R.drawable.card_god_hand)
+            setPadding(14.dpToPx(), 10.dpToPx(), 14.dpToPx(), 10.dpToPx())
+            background = UiTokens.cardDrawable(context)
         }
         val labelRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val tvTitle = TextView(context).apply {
             text = title
-            setTextColor(0xFFF1F5F9.toInt())
-            textSize = 12f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(UiTokens.INK)
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         val tvVal = TextView(context).apply {
             text = "$currentVal$unit"
-            setTextColor(0xFFF59E0B.toInt())
-            textSize = 12f
+            setTextColor(UiTokens.BRASS)
+            textSize = 12.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
             gravity = Gravity.END
         }
         labelRow.addView(tvTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -2163,6 +2204,8 @@ class SettingsDialog(
         val seek = SeekBar(context).apply {
             this.max = max - min
             this.progress = currentVal - min
+            UiTokens.styleSeekBar(this)
+            setPadding(0, 8.dpToPx(), 0, 2.dpToPx())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     val actual = progress + min
@@ -2176,7 +2219,7 @@ class SettingsDialog(
         card.addView(seek)
         targetContainer.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, 0, 0, 6.dpToPx()) })
+        ).apply { setMargins(0, 0, 0, 7.dpToPx()) })
     }
 
     /**
@@ -2219,35 +2262,37 @@ class SettingsDialog(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(10.dpToPx(), 8.dpToPx(), 10.dpToPx(), 8.dpToPx())
-            setBackgroundResource(R.drawable.card_god_hand)
+            setPadding(12.dpToPx(), 9.dpToPx(), 10.dpToPx(), 9.dpToPx())
+            background = UiTokens.cardDrawable(context)
         }
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
         val tvTitle = TextView(context).apply {
             text = item.title
-            setTextColor(0xFFF1F5F9.toInt())
-            textSize = 11.5f
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(UiTokens.INK)
+            textSize = 12f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
         val tvSub = TextView(context).apply {
             text = item.subtitle
-            setTextColor(0xFF94A3B8.toInt())
-            textSize = 9.5f
+            setTextColor(UiTokens.INK_MUTED)
+            textSize = 10f
             maxLines = 2
+            setPadding(0, 1.dpToPx(), 6.dpToPx(), 0)
         }
         col.addView(tvTitle)
         col.addView(tvSub)
 
         val sw = Switch(context).apply {
             isChecked = item.isChecked
+            UiTokens.styleSwitch(this)
             setOnCheckedChangeListener { _, checked -> item.onToggle(checked) }
         }
 
         card.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(sw, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
+        UiTokens.attachPressScale(card, 0.99f)
         card.setOnClickListener {
             sw.toggle()
         }

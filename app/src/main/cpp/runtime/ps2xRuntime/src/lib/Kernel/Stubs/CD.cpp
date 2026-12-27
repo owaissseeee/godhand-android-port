@@ -3,6 +3,10 @@
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
 #include "ps2x/state_io.h"
+#include <cstdio>
+
+extern "C" int godhand_deep_prof_is_in_cutscene();
+extern "C" void godhand_deep_prof_log_note(const char *note);
 
 namespace ps2_stubs
 {
@@ -316,6 +320,60 @@ namespace ps2_stubs
                     ++unresolvedLogCount;
                 }
             }
+        }
+
+        static uint32_t s_csCdReadCount = 0u;
+        static bool s_csCdWasActive = false;
+        const bool inCsCd = godhand_deep_prof_is_in_cutscene() != 0;
+        if (inCsCd)
+        {
+            if (!s_csCdWasActive) { s_csCdReadCount = 0u; }
+            s_csCdWasActive = true;
+            if (!ok || s_csCdReadCount < 24u)
+            {
+                ++s_csCdReadCount;
+                uint32_t hdr0 = 0u, hdr1 = 0u;
+                const uint32_t bufOff = selected.buf & PS2_RAM_MASK;
+                if (ok && rdram && bufOff + 8u <= PS2_RAM_SIZE)
+                {
+                    std::memcpy(&hdr0, rdram + bufOff, 4u);
+                    std::memcpy(&hdr1, rdram + bufOff + 4u, 4u);
+                }
+                char nbuf[208];
+                std::snprintf(nbuf, sizeof(nbuf),
+                              "[cd-cs] sceCdRead lbn=0x%x sec=%u buf=0x%08x ra=0x%08x ok=%d err=%d h=%08x:%08x",
+                              selected.lbn, selected.sectors, selected.buf, getRegU32(ctx, 31),
+                              ok ? 1 : 0, g_lastCdError, hdr0, hdr1);
+                godhand_deep_prof_log_note(nbuf);
+                if (ok && rdram && (hdr0 & 0xFFFFu) == 0x0080u && bufOff + 0x28u <= PS2_RAM_SIZE)
+                {
+                    auto be32 = [&](uint32_t o) -> uint32_t {
+                        return (uint32_t(rdram[o]) << 24) | (uint32_t(rdram[o + 1u]) << 16) |
+                               (uint32_t(rdram[o + 2u]) << 8) | uint32_t(rdram[o + 3u]);
+                    };
+                    const uint32_t cpOff = ((uint32_t(rdram[bufOff + 2u]) << 8) | uint32_t(rdram[bufOff + 3u])) & 0xFFFFu;
+                    const uint32_t srate = be32(bufOff + 0x08u);
+                    const uint32_t total = be32(bufOff + 0x0Cu);
+                    const uint32_t hp = (uint32_t(rdram[bufOff + 0x10u]) << 8) | uint32_t(rdram[bufOff + 0x11u]);
+                    const uint32_t ver = rdram[bufOff + 0x12u];
+                    const uint32_t flg = rdram[bufOff + 0x13u];
+                    const uint32_t lp0 = be32(bufOff + 0x14u);
+                    const uint32_t lp1 = be32(bufOff + 0x18u);
+                    const uint32_t lp2 = be32(bufOff + 0x1Cu);
+                    char abuf[256];
+                    std::snprintf(abuf, sizeof(abuf),
+                                  "[cd-cs] adx-hdr lbn=0x%x enc=%u bs=%u bits=%u ch=%u cp=0x%x sr=%u n=%u hp=%u ver=%u flg=0x%x lp=%08x:%08x:%08x",
+                                  selected.lbn,
+                                  unsigned(rdram[bufOff + 4u]), unsigned(rdram[bufOff + 5u]),
+                                  unsigned(rdram[bufOff + 6u]), unsigned(rdram[bufOff + 7u]),
+                                  cpOff, srate, total, hp, ver, flg, lp0, lp1, lp2);
+                    godhand_deep_prof_log_note(abuf);
+                }
+            }
+        }
+        else
+        {
+            s_csCdWasActive = false;
         }
 
         if (ok)

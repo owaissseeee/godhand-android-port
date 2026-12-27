@@ -60,11 +60,24 @@ namespace
 		{
 		}
 	}
+
+#if defined(__ANDROID__)
+	bool ShouldUsePreTransform()
+	{
+		// Default to IDENTITY on Android so orientation stays upright across all devices
+		// (some Android compositors/drivers mismatch pre-rotated swapchain extents).
+		// Set PS2X_VK_PRETRANSFORM=1 to opt in to pre-rotation testing.
+		const char* v = std::getenv("PS2X_VK_PRETRANSFORM");
+		return (v && v[0] == '1');
+	}
+#endif
 } // namespace
 
 VKSwapChain::VKSwapChain(const WindowInfo& wi, VkSurfaceKHR surface, VkPresentModeKHR present_mode,
 	std::optional<bool> exclusive_fullscreen_control)
 	: m_window_info(wi)
+	, m_logical_width(wi.surface_width)
+	, m_logical_height(wi.surface_height)
 	, m_surface(surface)
 	, m_present_mode(present_mode)
 	, m_exclusive_fullscreen_control(exclusive_fullscreen_control)
@@ -678,23 +691,23 @@ bool VKSwapChain::CreateSwapChain()
 			wsi_name);
 	}
 
-	// Default to IDENTITY on Android so compositor orientation and aspect stay upright on all devices.
-	// Set PS2X_VK_PRETRANSFORM=1 to opt in to pre-rotation testing.
+	// Default to IDENTITY on Android so orientation stays upright on all devices.
+	// Override with PS2X_VK_PRETRANSFORM=1 to opt in to direct pre-rotation.
 	VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 #if defined(__ANDROID__)
-	static const bool s_usePreTransform = [] {
-		const char* v = std::getenv("PS2X_VK_PRETRANSFORM");
-		return (v && v[0] == '1');
-	}();
-	if (s_usePreTransform && (surface_capabilities.supportedTransforms & surface_capabilities.currentTransform))
+	const bool usePreTransform = ShouldUsePreTransform();
+	if (usePreTransform && (surface_capabilities.supportedTransforms & surface_capabilities.currentTransform))
 	{
 		transform = surface_capabilities.currentTransform;
 		if (transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
 			transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)
 		{
 			// Swap image extent to match the unrotated physical panel when currentExtent reports logical size.
+			// Compare against m_logical_width/height so repeated ResizeSwapChain(0,0) calls never double-swap.
+			const u32 ref_w = m_logical_width ? m_logical_width : m_window_info.surface_width;
+			const u32 ref_h = m_logical_height ? m_logical_height : m_window_info.surface_height;
 			const bool extentLandscape = (size.width > size.height);
-			const bool windowLandscape = (m_window_info.surface_width > m_window_info.surface_height);
+			const bool windowLandscape = (ref_w > ref_h);
 			if (extentLandscape == windowLandscape && size.width != size.height)
 			{
 				std::swap(size.width, size.height);
@@ -707,22 +720,24 @@ bool VKSwapChain::CreateSwapChain()
 	{
 		transform = surface_capabilities.currentTransform;
 	}
-	s_log_opt = s_usePreTransform ? 1 : 0;
+	s_log_opt = usePreTransform ? 1 : 0;
 	s_log_cur_t = static_cast<unsigned>(surface_capabilities.currentTransform);
 	s_log_sup_t = static_cast<unsigned>(surface_capabilities.supportedTransforms);
 	s_log_chosen_t = static_cast<unsigned>(transform);
 	s_log_cur_w = surface_capabilities.currentExtent.width;
 	s_log_cur_h = surface_capabilities.currentExtent.height;
-	s_log_win_w = m_window_info.surface_width;
-	s_log_win_h = m_window_info.surface_height;
+	s_log_win_w = m_logical_width ? m_logical_width : m_window_info.surface_width;
+	s_log_win_h = m_logical_height ? m_logical_height : m_window_info.surface_height;
 	s_log_fin_w = size.width;
 	s_log_fin_h = size.height;
 	s_has_transform_info.store(true, std::memory_order_release);
 	s_pending_transform_log.store(12, std::memory_order_relaxed);
-	static bool s_loggedTransform = false;
-	if (!s_loggedTransform)
+	static VkSurfaceTransformFlagBitsKHR s_lastLoggedChosen = VK_SURFACE_TRANSFORM_FLAG_BITS_MAX_ENUM_KHR;
+	static VkSurfaceTransformFlagBitsKHR s_lastLoggedCur = VK_SURFACE_TRANSFORM_FLAG_BITS_MAX_ENUM_KHR;
+	if (s_lastLoggedChosen != transform || s_lastLoggedCur != surface_capabilities.currentTransform)
 	{
-		s_loggedTransform = true;
+		s_lastLoggedChosen = transform;
+		s_lastLoggedCur = surface_capabilities.currentTransform;
 		Console.WriteLnFmt(
 			"Vulkan: preTransform opt={} cur={} sup=0x{:X} chosen={} curExtent={}x{} win={}x{} final={}x{}",
 			s_log_opt, s_log_cur_t, s_log_sup_t, s_log_chosen_t, s_log_cur_w, s_log_cur_h, s_log_win_w, s_log_win_h, s_log_fin_w, s_log_fin_h);
@@ -999,6 +1014,22 @@ void VKSwapChain::ResetImageAcquireResult()
 	m_image_acquire_result.reset();
 }
 
+bool VKSwapChain::HasTransformChanged() const
+{
+#if defined(__ANDROID__)
+	if (!m_surface || !ShouldUsePreTransform())
+		return false;
+	VkSurfaceCapabilitiesKHR caps = {};
+	if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GSDeviceVK::GetInstance()->GetPhysicalDevice(), m_surface, &caps) != VK_SUCCESS)
+		return false;
+	if (!(caps.supportedTransforms & caps.currentTransform))
+		return false;
+	return caps.currentTransform != m_transform;
+#else
+	return false;
+#endif
+}
+
 bool VKSwapChain::ResizeSwapChain(u32 new_width, u32 new_height, float new_scale)
 {
 	ReleaseCurrentImage();
@@ -1008,6 +1039,8 @@ bool VKSwapChain::ResizeSwapChain(u32 new_width, u32 new_height, float new_scale
 	{
 		m_window_info.surface_width = new_width;
 		m_window_info.surface_height = new_height;
+		m_logical_width = new_width;
+		m_logical_height = new_height;
 	}
 
 	m_window_info.surface_scale = new_scale;
@@ -1049,6 +1082,8 @@ bool VKSwapChain::RecreateSurface(const WindowInfo& new_wi)
 
 	// Re-create the surface with the new native handle
 	m_window_info = new_wi;
+	m_logical_width = new_wi.surface_width;
+	m_logical_height = new_wi.surface_height;
 	m_surface = CreateVulkanSurface(
 		GSDeviceVK::GetInstance()->GetVulkanInstance(), GSDeviceVK::GetInstance()->GetPhysicalDevice(), &m_window_info);
 	if (m_surface == VK_NULL_HANDLE)

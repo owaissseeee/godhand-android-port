@@ -370,6 +370,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     @Volatile private var isActivityPaused = false
+    @Volatile private var isSettingsPaused = false
+    @Volatile private var isEditControlsPaused = false
+
+    private fun syncPauseState() {
+        val shouldPause = isActivityPaused || isSettingsPaused || isEditControlsPaused
+        if (shouldPause) {
+            lastGameMotorState = 0
+            hapticController.cancelGameRumble()
+        }
+        NativeBridge.setAudioMuted(shouldPause)
+        NativeBridge.setEmulationPaused(shouldPause)
+    }
     private var lastReportedAdpfNanos = -1L
     private var lastAdpfReportTimeNanos = 0L
     private var adpfTargetNanos = 33_333_333L
@@ -651,6 +663,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             onSaveEditLayout = { map ->
                 settings.saveCustomButtonLayout(map)
             }
+            onEditModeChanged = { active ->
+                isEditControlsPaused = active
+                syncPauseState()
+            }
         }
 
         root.addView(surfaceView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -728,14 +744,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun showInGameSettingsDialog() {
         if (isFinishing || isDestroyed) return
-        lastGameMotorState = 0
-        hapticController.cancelGameRumble()
+        if (inGameSettingsDialog?.isShowing == true) return
+        isSettingsPaused = true
+        syncPauseState()
         runOnUiThread {
             inGameSettingsDialog = SettingsDialog(
                 context = this,
                 settings = settings,
                 isMidGame = true,
                 onEditControlsRequested = {
+                    isEditControlsPaused = true
+                    syncPauseState()
                     touchOverlay.startEditMode()
                     hideSystemUI()
                 },
@@ -775,6 +794,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             ).apply {
                 setOnDismissListener {
                     inGameSettingsDialog = null
+                    isSettingsPaused = false
+                    syncPauseState()
                     touchOverlay.applySettings(settings)
                     hideSystemUI()
                 }
@@ -799,50 +820,50 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 val root = android.widget.LinearLayout(this@GameActivity).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
                     setBackgroundResource(R.drawable.dialog_god_hand_bg)
-                    setPadding((24 * density).toInt(), (20 * density).toInt(), (24 * density).toInt(), (20 * density).toInt())
+                    setPadding((24 * density).toInt(), (22 * density).toInt(), (24 * density).toInt(), (20 * density).toInt())
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         dialogW,
                         android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
                     )
                 }
                 val title = android.widget.TextView(this@GameActivity).apply {
-                    text = "⚔ QUIT TO MAIN MENU?"
-                    textSize = 17f
-                    setTextColor(0xFFF59E0B.toInt())
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    text = "Quit to menu?"
+                    textSize = 18f
+                    setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK)
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
                 }
                 val msg = android.widget.TextView(this@GameActivity).apply {
-                    text = "Are you sure you want to end your current fight and return to the main menu?"
+                    text = "Unsaved progress in this fight will be lost."
                     textSize = 13.5f
-                    setTextColor(0xFFE2E8F0.toInt())
-                    setPadding(0, (10 * density).toInt(), 0, (20 * density).toInt())
+                    setTextColor(com.owaissseeee.godhand.ui.UiTokens.INK_MUTED)
+                    setPadding(0, (8 * density).toInt(), 0, (20 * density).toInt())
                 }
                 val row = android.widget.LinearLayout(this@GameActivity).apply {
                     orientation = android.widget.LinearLayout.HORIZONTAL
                 }
                 val btnCancel = android.widget.Button(this@GameActivity).apply {
-                    text = "CANCEL"
-                    textSize = 13f
-                    setTextColor(0xFFCBD5E1.toInt())
-                    setBackgroundResource(R.drawable.btn_god_hand_secondary)
+                    text = "Keep playing"
+                    textSize = 13.5f
+                    stateListAnimator = null
+                    com.owaissseeee.godhand.ui.UiTokens.styleSecondaryButton(this, this@GameActivity)
                     setOnClickListener {
                         dismiss()
                         hideSystemUI()
                     }
                 }
                 val btnQuit = android.widget.Button(this@GameActivity).apply {
-                    text = "QUIT TO MENU"
-                    textSize = 13f
-                    setTextColor(0xFFFFFFFF.toInt())
-                    setBackgroundResource(R.drawable.btn_god_hand_primary)
+                    text = "Quit to menu"
+                    textSize = 13.5f
+                    stateListAnimator = null
+                    com.owaissseeee.godhand.ui.UiTokens.stylePrimaryButton(this, this@GameActivity)
                     setOnClickListener {
                         dismiss()
                         handleExitToMenu()
                     }
                 }
-                val btnH = (48 * density).toInt()
+                val btnH = (44 * density).toInt()
                 row.addView(btnCancel, android.widget.LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(0, 0, (8 * density).toInt(), 0) })
-                row.addView(btnQuit, android.widget.LinearLayout.LayoutParams(0, btnH, 1.2f).apply { setMargins((8 * density).toInt(), 0, 0, 0) })
+                row.addView(btnQuit, android.widget.LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins((8 * density).toInt(), 0, 0, 0) })
 
                 root.addView(title)
                 root.addView(msg)
@@ -850,6 +871,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 setContentView(root)
                 setOnDismissListener { hideSystemUI() }
                 show()
+                com.owaissseeee.godhand.ui.UiTokens.animateDialogOpen(root)
             }
         }
     }
@@ -984,19 +1006,18 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         isActivityPaused = false
-        NativeBridge.setEmulationPaused(false)
         enforceSixtyHzDisplayMode()
         hideSystemUI()
         settings.reload()
         touchOverlay.applySettings(settings)
         checkConnectedControllers()
-        NativeBridge.setAudioMuted(false)
         NativeBridge.setAudioChannelVolumes(
             settings.masterVolume,
             settings.bgmVolume,
             settings.sfxVolume,
             settings.voiceVolume
         )
+        syncPauseState()
         val ch = android.view.Choreographer.getInstance()
         ch.removeFrameCallback(adpfFrameCallback)
         ch.postFrameCallback(adpfFrameCallback)
@@ -1036,8 +1057,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         android.view.Choreographer.getInstance().removeFrameCallback(adpfFrameCallback)
         lastGameMotorState = 0
         hapticController.cancelAll()
-        NativeBridge.setAudioMuted(true)
-        NativeBridge.setEmulationPaused(true)
+        syncPauseState()
         try {
             NativeBridge.flushShaderCache(false)
         } catch (_: Throwable) {}
@@ -1189,7 +1209,6 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         } catch (_: Throwable) {}
         NativeBridge.setRouletteTimerDouble(settings.rouletteTimerDouble)
         NativeBridge.setAsyncVifQueueLimits(settings.devMaxQueuedJobs, settings.devMaxQueuedGifKb * 1024)
-        NativeBridge.setDisableNativeAudioHle(settings.devDisableNativeAudioHle)
         if (settings.customTexturesEnabled && settings.customTexturePath.isNotBlank()) {
             NativeBridge.setCustomTextureDirectory(settings.customTexturePath)
         } else {

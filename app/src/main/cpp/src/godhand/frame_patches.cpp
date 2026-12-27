@@ -33,6 +33,9 @@
 // game frame.
 #include "godhand/frame_patches.h"
 #include "kamite/cloth_pace.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "godhand/frame_wait.h"
 #include "godhand/cheats_engine.h"
 #include "godhand/function_hooks.h"
@@ -2344,6 +2347,100 @@ namespace kamite
         }
         KM_INFO(Game, "frame rate: " << (g_fps60 ? "60 FPS mode (Fps60=1)" : "30 FPS, as on the PS2") << "; L3 dash: "
                                      << (g_l3Dash.load() ? "on" : "off"));
+    }
+
+    // 60 FPS left-stick turn rate fix: five player movement states apply a fixed per-frame yaw delta to
+    // s0->rot.y (+0x104) before calling Adjust_theta (0x1F7D48). At 60 FPS those run twice per second, doubling
+    // both character turn speed and the behind-the-back chase camera speed. At each exact Adjust_theta call site,
+    // the signed turn delta is live in $f1 (or $f0 at 0x10C524), so halving it here is yield-proof (no wrapper
+    // frame stack that could pop early on eeCheckpointDue).
+    namespace
+    {
+        GuestFunction g_origAdjustTheta = nullptr;
+        bool g_turnHooksInstalled = false;
+        uint32_t g_turnScaleLogCount = 0u;
+
+        void adjustThetaTurnScale(uint8_t *rdram, R5900Context *ctx, PS2Runtime *rt)
+        {
+            if (__builtin_expect(g_fps60 && ctx != nullptr, 0))
+            {
+                const uint32_t ra = GPR_U32(ctx, 31);
+                float delta = 0.0f;
+                bool match = false;
+                switch (ra)
+                {
+                case 0x0010C1BCu: // func_0010BE18 idle/standing turn: $f12 = $f0 + $f1
+                case 0x0010C4C4u: // func_0010C300 tank-run: $f12 = $f0 + $f1
+                case 0x0010C828u: // func_0010C5A8 walk tank-turn: $f12 = $f0 + $f1
+                case 0x0010CAB0u: // func_0010C930 walk-back: $f12 = $f0 + $f1
+                case 0x001028ECu: // func_001027D8 sub-state: $f12 = $f0 + $f1
+                case 0x00102A34u: // func_00102938 sub-state: $f12 = $f0 + $f1
+                case 0x00102B8Cu: // func_00102A80 sub-state: $f12 = $f0 + $f1
+                    delta = ctx->f[1];
+                    match = true;
+                    break;
+                case 0x0010C524u: // func_0010C300 analog-run: $f12 = $f1 + $f0
+                case 0x0010C888u: // func_0010C5A8 walk analog-turn: $f12 = $f1 + $f0
+                    delta = ctx->f[0];
+                    match = true;
+                    break;
+                default:
+                    break;
+                }
+                if (match)
+                {
+                    ctx->f[12] -= delta * 0.5f;
+#if defined(__ANDROID__)
+                    if (g_turnScaleLogCount < 8u)
+                    {
+                        ++g_turnScaleLogCount;
+                        __android_log_print(ANDROID_LOG_INFO, "GodHandRecomp",
+                                            "fps60 turn scale hit ra=0x%08x delta=%.5f scaled_f12=%.5f",
+                                            ra, delta, ctx->f[12]);
+                    }
+#endif
+                }
+            }
+            if (g_origAdjustTheta) g_origAdjustTheta(rdram, ctx, rt);
+        }
+    }
+
+    // Must be called AFTER kamite::native::installFromEnvironment(runtime) so Adjust_theta chains over the native impl.
+    void installFps60TurnHooks(PS2Runtime &runtime)
+    {
+        if (g_turnHooksInstalled)
+            return;
+        g_turnHooksInstalled = true;
+
+        constexpr uint32_t kAdjustThetaAddr = 0x001F7D48u;
+        if (!runtime.hasFunction(kAdjustThetaAddr))
+        {
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_WARN, "GodHandRecomp", "fps60 turn hook: Adjust_theta 0x1F7D48 missing!");
+#endif
+            return;
+        }
+        g_origAdjustTheta = runtime.lookupFunction(kAdjustThetaAddr);
+        if (!g_origAdjustTheta)
+            return;
+        if (!FunctionHooks::instance().replace(
+                kAdjustThetaAddr,
+                "Adjust_theta (60 FPS player turn scale)",
+                &adjustThetaTurnScale,
+                ReplacementStatus::Native,
+                "Halves left-stick player yaw step in 60 FPS mode at the 6 player turn call sites"))
+        {
+            g_origAdjustTheta = nullptr;
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_WARN, "GodHandRecomp", "fps60 turn hook: replace(0x1F7D48) failed!");
+#endif
+            return;
+        }
+        KM_INFO(Game, "fps60 left-stick turn hook installed on Adjust_theta (0x1F7D48)");
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_INFO, "GodHandRecomp",
+                            "fps60 left-stick turn hook installed on Adjust_theta (0x1F7D48, 6 yield-proof sites)");
+#endif
     }
 
     bool fps60()

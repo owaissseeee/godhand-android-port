@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#09090B"
+    android:background="@color/gh_obsidian"
     tools:context=".MainActivity">
 
     <!-- 1. Background Canvas / Custom Wallpaper -->
@@ -13,129 +13,155 @@
         android:layout_height="match_parent"
         android:scaleType="centerCrop"
         android:src="@drawable/god_hand_bg"
-        android:contentDescription="God Hand Menu Background" />
+        android:contentDescription="God Hand menu background" />
 
-    <!-- 2. Minimalist Matte Scrim -->
+    <!-- 2. Directional Left Scrim (keeps right artwork unobstructed) -->
     <View
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#66070709" />
+        android:background="@drawable/menu_scrim_left" />
 
-    <!-- 3. Centered Minimalist Menu Stack -->
+    <!-- 3. Right-Side Character Art (touches top and bottom edges with right padding) -->
+    <ImageView
+        android:id="@+id/menu_hero_characters"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="28dp"
+        android:adjustViewBounds="true"
+        android:scaleType="fitEnd"
+        android:src="@drawable/menu_hero_characters"
+        android:contentDescription="Gene and Olivia" />
+
+    <!-- 4. Left-Anchored Editorial Menu Column -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
+        android:gravity="center_vertical|start"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:paddingStart="52dp"
+        android:paddingEnd="32dp"
+        android:paddingTop="24dp"
+        android:paddingBottom="32dp">
 
         <!-- Title Area -->
         <LinearLayout
             android:id="@+id/god_hand_title_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="center"
+            android:gravity="start"
             android:orientation="vertical">
 
             <ImageView
                 android:id="@+id/god_hand_title_logo"
-                android:layout_width="240dp"
-                android:layout_height="46dp"
+                android:layout_width="256dp"
+                android:layout_height="64dp"
                 android:adjustViewBounds="true"
-                android:scaleType="fitCenter"
+                android:scaleType="fitStart"
                 android:visibility="gone"
-                android:contentDescription="God Hand Custom Title Logo" />
+                android:contentDescription="God Hand title logo" />
 
             <TextView
                 android:id="@+id/god_hand_title_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.22"
-                android:shadowColor="#991B1B"
+                android:fontFamily="sans-serif-black"
+                android:letterSpacing="-0.02"
+                android:shadowColor="#66000000"
                 android:shadowDx="0"
-                android:shadowDy="2"
-                android:shadowRadius="8"
+                android:shadowDy="3"
+                android:shadowRadius="10"
                 android:text="GOD HAND"
-                android:textColor="#F8FAFC"
-                android:textSize="32sp"
-                android:textStyle="bold" />
-
-            <!-- Minimalist God Hand Gold Hairline -->
-            <View
-                android:layout_width="72dp"
-                android:layout_height="1.5dp"
-                android:layout_marginTop="6dp"
-                android:layout_marginBottom="6dp"
-                android:background="#D4AF37" />
+                android:textColor="@color/gh_ink"
+                android:textSize="38sp" />
 
             <TextView
                 android:id="@+id/god_hand_subtitle_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.18"
-                android:text="ANDROID STATIC RECOMP • OWAISSSEEEE"
-                android:textColor="#D4AF37"
-                android:textSize="9.5sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="2dp"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="0.02"
+                android:text="Android port"
+                android:textColor="@color/gh_gold"
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- Action Buttons (PLAY, SETTINGS, QUIT) -->
+        <!-- Primary Action Column (uniform neutral buttons; bold ALL CAPS on main menu only) -->
         <LinearLayout
-            android:layout_width="236dp"
+            android:layout_width="216dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="28dp"
             android:orientation="vertical">
 
             <Button
                 android:id="@+id/btn_menu_play"
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:background="@drawable/btn_god_hand_primary"
-                android:letterSpacing="0.16"
-                android:text="P L A Y"
-                android:textColor="#FFFFFF"
-                android:textSize="13.5sp"
+                android:layout_height="40dp"
+                android:background="@drawable/btn_god_hand_secondary"
+                android:fontFamily="sans-serif"
+                android:gravity="center_vertical|start"
+                android:letterSpacing="0.06"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:stateListAnimator="@null"
+                android:text="PLAY"
+                android:textAllCaps="true"
+                android:textColor="@color/gh_ink"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_menu_settings"
                 android:layout_width="match_parent"
                 android:layout_height="40dp"
-                android:layout_marginTop="9dp"
+                android:layout_marginTop="7dp"
                 android:background="@drawable/btn_god_hand_secondary"
-                android:letterSpacing="0.14"
-                android:text="S E T T I N G S"
-                android:textColor="#D4AF37"
-                android:textSize="12.5sp"
+                android:fontFamily="sans-serif"
+                android:gravity="center_vertical|start"
+                android:letterSpacing="0.06"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:stateListAnimator="@null"
+                android:text="SETTINGS"
+                android:textAllCaps="true"
+                android:textColor="@color/gh_ink"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_menu_quit"
                 android:layout_width="match_parent"
                 android:layout_height="40dp"
-                android:layout_marginTop="9dp"
+                android:layout_marginTop="7dp"
                 android:background="@drawable/btn_god_hand_secondary"
-                android:letterSpacing="0.14"
-                android:text="Q U I T"
-                android:textColor="#CBD5E1"
-                android:textSize="12.5sp"
+                android:fontFamily="sans-serif"
+                android:gravity="center_vertical|start"
+                android:letterSpacing="0.06"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:stateListAnimator="@null"
+                android:text="QUIT"
+                android:textAllCaps="true"
+                android:textColor="@color/gh_ink"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
         </LinearLayout>
 
     </LinearLayout>
 
-    <!-- 4. Minimal Footer Version Badge -->
+    <!-- 5. Build / Creator / Hardware Line -->
     <TextView
         android:id="@+id/tv_bottom_badge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="10dp"
-        android:alpha="0.7"
-        android:letterSpacing="0.08"
-        android:text="v2.3 • Port by owaissseeee • Vulkan PCSX2-GS"
-        android:textColor="#94A3B8"
-        android:textSize="9.5sp" />
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="52dp"
+        android:layout_marginBottom="16dp"
+        android:fontFamily="sans-serif"
+        android:text="v2.3 · Made by owaissseeee · Vulkan · ARM64"
+        android:textColor="@color/gh_ink_subtle"
+        android:textSize="11sp" />
 
 </FrameLayout>

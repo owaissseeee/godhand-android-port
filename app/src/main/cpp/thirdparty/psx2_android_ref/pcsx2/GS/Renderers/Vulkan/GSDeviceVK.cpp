@@ -1858,9 +1858,14 @@ void GSDeviceVK::SubmitCommandBuffer(VKSwapChain* present_swap_chain)
 
 			return;
 		}
-		else if (dpActiveSubmit && res == VK_SUBOPTIMAL_KHR)
+		else if (res == VK_SUBOPTIMAL_KHR)
 		{
-			pcsx2gs::prof::recordSwapchainIssue("SUBOPTIMAL", static_cast<int32_t>(res));
+			if (dpActiveSubmit)
+				pcsx2gs::prof::recordSwapchainIssue("SUBOPTIMAL", static_cast<int32_t>(res));
+#if defined(__ANDROID__)
+			if (present_swap_chain->HasTransformChanged())
+				m_resize_requested = true;
+#endif
 		}
 
 #if !defined(__ANDROID__)
@@ -2808,11 +2813,11 @@ static DisplayRotation SwapChainTransformToRotation(VkSurfaceTransformFlagBitsKH
 	switch (transform)
 	{
 		case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:
-			return DisplayRotation::Rot270; // panel rotates 90 CW -> pre-rotate 90 CCW
+			return DisplayRotation::Rot90;  // matches present.glsl Y-flip + Android clip-space (-gy, gx)
 		case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR:
 			return DisplayRotation::Rot180;
 		case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR:
-			return DisplayRotation::Rot90; // panel rotates 90 CCW -> pre-rotate 90 CW
+			return DisplayRotation::Rot270; // matches present.glsl Y-flip + Android clip-space (gy, -gx)
 		default:
 			return DisplayRotation::Rot0;
 	}
@@ -3032,7 +3037,13 @@ GSDevice::PresentResult GSDeviceVK::BeginPresent(bool frame_skip)
 	{
 		m_swap_chain->ReleaseCurrentImage();
 
-		if (res == VK_SUBOPTIMAL_KHR || res == VK_ERROR_OUT_OF_DATE_KHR)
+		if (res == VK_ERROR_OUT_OF_DATE_KHR ||
+#if defined(__ANDROID__)
+			(res == VK_SUBOPTIMAL_KHR && m_swap_chain->HasTransformChanged())
+#else
+			res == VK_SUBOPTIMAL_KHR
+#endif
+			)
 		{
 			ResizeWindow(0, 0, m_window_info.surface_scale);
 			ImGuiManager::WindowResized();
@@ -5484,19 +5495,20 @@ void GSDeviceVK::RenderImGui()
 		const float lcy = ly - lh * 0.5f;
 		float pcx = lcx;
 		float pcy = lcy;
+		// imgui.glsl uses Y-down pixel space (no Y flip), opposite of convert.glsl.
 		switch (GSConfig.Rotation)
 		{
 			case DisplayRotation::Rot90:
-				pcx = lcy;
-				pcy = -lcx;
+				pcx = -lcy;
+				pcy = lcx;
 				break;
 			case DisplayRotation::Rot180:
 				pcx = -lcx;
 				pcy = -lcy;
 				break;
 			case DisplayRotation::Rot270:
-				pcx = -lcy;
-				pcy = lcx;
+				pcx = lcy;
+				pcy = -lcx;
 				break;
 			default:
 				break;
@@ -7404,7 +7416,7 @@ void GSDeviceVK::RenderHW(GSHWDrawConfig& config)
 	}
 
 	// Destination Alpha Setup
-	const bool need_barrier = config.require_one_barrier || (config.require_full_barrier && m_features.texture_barrier);
+	const bool need_barrier = (config.require_one_barrier || config.require_full_barrier) && m_features.texture_barrier;
 	switch (config.destination_alpha)
 	{
 		case GSHWDrawConfig::DestinationAlphaMode::Off: // No setup

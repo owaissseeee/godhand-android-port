@@ -1,27 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Matte obsidian base canvas -->
+    <!-- Warm sun-baked leather & espresso soot backdrop -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:type="radial"
-                android:gradientRadius="85%p"
-                android:centerX="50%"
-                android:centerY="42%"
-                android:startColor="#171418"
-                android:centerColor="#0C0C10"
-                android:endColor="#070709" />
+                android:gradientRadius="95%p"
+                android:centerX="72%"
+                android:centerY="46%"
+                android:startColor="#2C2118"
+                android:centerColor="#1A1410"
+                android:endColor="#110D0A" />
         </shape>
     </item>
-    <!-- Subtle minimalist God Hand crimson/gold top glow -->
+    <!-- Soft desert-amber horizon haze from the right -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:type="linear"
-                android:angle="270"
-                android:startColor="#1EB91C1C"
+                android:angle="0"
+                android:startColor="#550E0B09"
                 android:centerColor="#00000000"
-                android:endColor="#40000000" />
+                android:endColor="#1CD89B34" />
         </shape>
     </item>
 </layer-list>

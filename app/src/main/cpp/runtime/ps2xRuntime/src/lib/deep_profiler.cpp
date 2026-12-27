@@ -2629,6 +2629,11 @@ void godhand_deep_prof_log_note(const char *line)
     }
 }
 
+int godhand_deep_prof_is_in_cutscene()
+{
+    return godhand::deepprof::state().inCutscene.load(std::memory_order_relaxed);
+}
+
 void godhand_deep_prof_set_in_cutscene(int inCutscene)
 {
     auto &s = godhand::deepprof::state();

@@ -1041,29 +1041,6 @@ Java_com_owaissseeee_godhand_NativeBridge_getAsyncVifQueueDepth(
 }
 
 JNIEXPORT void JNICALL
-Java_com_owaissseeee_godhand_NativeBridge_setDisableNativeAudioHle(
-    JNIEnv* /*env*/, jobject /*thiz*/, jboolean disabled)
-{
-    static const char* const kVars[] = {
-        "KAMITE_NATIVE_AUDIO_CRI",
-        "KAMITE_NATIVE_AUDIO_TICK",
-        "KAMITE_NATIVE_AUDIO_PSMOUT",
-        "KAMITE_NATIVE_AUDIO_RPC",
-        "KAMITE_NATIVE_AUDIO_SE",
-    };
-    if (disabled == JNI_TRUE)
-    {
-        for (const char* k : kVars)
-            setenv(k, "0", 1);
-    }
-    else
-    {
-        for (const char* k : kVars)
-            unsetenv(k);
-    }
-}
-
-JNIEXPORT void JNICALL
 Java_com_owaissseeee_godhand_NativeBridge_setSpikeLoggingEnabled(
     JNIEnv* /*env*/, jobject /*thiz*/, jboolean enabled)
 {
