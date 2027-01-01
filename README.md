@@ -228,7 +228,9 @@ build_release.bat
 ## 👏 Credits & Acknowledgments
 
 * **Port by owaissseeee**: Native Android static recompilation port, Vulkan/OpenGL ES integration, Direct Touchscreen Menus, Hold-to-Skip Cutscenes, HD Texture directory hook, touch HUD & layout editor, cheats & USA Uncensor integration, save-state manager, Hor+ widescreen, feedback pass culling, performance spike profiler, and mobile optimization.
-* **God-Hand-Rearmed (Kamite, LasVola, and contributors)**: Foundational reverse engineering, ordered depth-shuffle research, and the **60 FPS suite**.
+* **[God Hand: Rearmed](https://github.com/God-Hand-Rearmed/God-Hand-Rearmed) (K and contributors)**: the native game code in `src/kamite` (animation, cloth, collision, effects, packet/draw lists, audio, DualShock 2/padman controllers, and native render/texture helpers; `textures/replacements.{cpp,h}` is present but unused in the Android build), the companion `Native*` / `GSWarmList.h` files in `thirdparty/pcsx2-gs-android/compat/`, the runtime support hooks (`ps2_dma_chain.h`, `ps2_listed_packets.h`, `ps2_native_draw.h`, `ps2_native_screen.h`, `gs_frame_list`, `iop_pad_device`/`iop_spu2_device`), `frame_wait.cpp`, and the 60 FPS suite (`frame_patches.cpp`, `fps60_turn_sites.inc`, adapted from the `SLUS-21503_6FB69282.pnach` patch by Puggsy + Claude Ai + Gemini).
+* **[LasVola/godhand-recomp](https://github.com/LasVola/godhand-recomp)**: the PC recompilation base both projects started from.
+* **[LucasPicoli/god-hand-decomp](https://github.com/LucasPicoli/god-hand-decomp)**: struct layouts referenced in `game_layout.h` and `src/kamite/game/view/` headers.
 * **Capcom & Clover Studio**: Creators of *God Hand*.
 * **GodHandRecomp / GodHandRecompile Community**: Foundational PS2 static recompilation research and symbol maps.
 * **PS2Recomp**: Static binary recompilation architecture and toolchain.
